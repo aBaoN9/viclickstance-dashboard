@@ -1,0 +1,643 @@
+﻿import { createSign } from "crypto";
+import { readFileSync } from "fs";
+
+type ServiceAccountKey = {
+  client_email: string;
+  private_key: string;
+  token_uri?: string;
+};
+
+type DriveFile = {
+  id: string;
+  name: string;
+  mimeType?: string;
+  webViewLink?: string;
+};
+
+type AssignmentDriveInput = {
+  id: string;
+  stage: "COLLECTION" | "PROCESSING" | "ANNOTATION";
+  member_code: string;
+  folder_path: string;
+  file_manifest: unknown;
+};
+
+type CollectionRowsInput = {
+  articlesRaw: Record<string, string | number | boolean | null | undefined>;
+  imageManifest: Record<string, string | number | boolean | null | undefined>;
+  crawlLog: Record<string, string | number | boolean | null | undefined>;
+};
+
+type CollectionDriveSnapshotInput = {
+  rawId: string;
+  sourceId: string;
+  sourceName?: string;
+  month: string;
+  imageFileName: string;
+  htmlFileName: string;
+  rows: CollectionRowsInput;
+  imageUpload?: {
+    base64: string;
+    mimeType: string;
+  } | null;
+  htmlContent?: Buffer | null;
+};
+
+type DriveToken = {
+  accessToken: string;
+  expiresAt: number;
+};
+
+const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
+const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
+const FOLDER_MIME = "application/vnd.google-apps.folder";
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
+
+let cachedKey: ServiceAccountKey | null = null;
+let cachedToken: DriveToken | null = null;
+let cachedTokenKey: "oauth" | "service-account" | null = null;
+
+function base64Url(value: Buffer | string) {
+  return Buffer.from(value).toString("base64").replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+function escapeDriveQuery(value: string) {
+  return value.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
+}
+
+function readServiceAccountKey() {
+  if (cachedKey) return cachedKey;
+  const inlineKey = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  const keyPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (inlineKey) {
+    cachedKey = JSON.parse(inlineKey) as ServiceAccountKey;
+  } else if (keyPath) {
+    cachedKey = JSON.parse(readFileSync(keyPath, "utf8")) as ServiceAccountKey;
+  } else {
+    throw new Error("Google service account is not configured.");
+  }
+  if (!cachedKey.client_email || !cachedKey.private_key) throw new Error("Google service account key is invalid.");
+  return cachedKey;
+}
+
+function hasOAuthConfig() {
+  return Boolean(
+    process.env.GOOGLE_OAUTH_CLIENT_ID &&
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET &&
+    process.env.GOOGLE_OAUTH_REFRESH_TOKEN
+  );
+}
+
+async function getOAuthAccessToken() {
+  const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+  const refreshToken = process.env.GOOGLE_OAUTH_REFRESH_TOKEN;
+  if (!clientId || !clientSecret || !refreshToken) throw new Error("Google Drive OAuth is not configured.");
+
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token"
+    })
+  });
+  const payload = await response.json() as { access_token?: string; expires_in?: number; error_description?: string; error?: string };
+  if (!response.ok || !payload.access_token) {
+    throw new Error(payload.error_description ?? payload.error ?? "Cannot authenticate Google Drive OAuth.");
+  }
+
+  cachedToken = {
+    accessToken: payload.access_token,
+    expiresAt: Date.now() + (payload.expires_in ?? 3600) * 1000
+  };
+  cachedTokenKey = "oauth";
+  return cachedToken.accessToken;
+}
+
+async function getServiceAccountAccessToken() {
+  const key = readServiceAccountKey();
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claim = base64Url(JSON.stringify({
+    iss: key.client_email,
+    scope: DRIVE_SCOPE,
+    aud: key.token_uri ?? "https://oauth2.googleapis.com/token",
+    exp: now + 3600,
+    iat: now
+  }));
+  const unsignedJwt = `${header}.${claim}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(unsignedJwt);
+  signer.end();
+  const assertion = `${unsignedJwt}.${base64Url(signer.sign(key.private_key))}`;
+
+  const response = await fetch(key.token_uri ?? "https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion
+    })
+  });
+  const payload = await response.json() as { access_token?: string; expires_in?: number; error_description?: string; error?: string };
+  if (!response.ok || !payload.access_token) {
+    throw new Error(payload.error_description ?? payload.error ?? "Cannot authenticate Google Drive service account.");
+  }
+
+  cachedToken = {
+    accessToken: payload.access_token,
+    expiresAt: Date.now() + (payload.expires_in ?? 3600) * 1000
+  };
+  cachedTokenKey = "service-account";
+  return cachedToken.accessToken;
+}
+
+async function getAccessToken() {
+  const tokenKey = hasOAuthConfig() ? "oauth" : "service-account";
+  if (cachedTokenKey === tokenKey && cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.accessToken;
+  return tokenKey === "oauth" ? getOAuthAccessToken() : getServiceAccountAccessToken();
+}
+
+async function driveFetch<T>(url: string, init: RequestInit = {}) {
+  const accessToken = await getAccessToken();
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(init.headers ?? {})
+    }
+  });
+  const text = await response.text();
+  const payload = text ? JSON.parse(text) as T & { error?: { message?: string } } : {} as T & { error?: { message?: string } };
+  if (!response.ok) throw new Error(payload.error?.message ?? `Google Drive request failed with ${response.status}.`);
+  return payload as T;
+}
+
+async function driveTextFetch(url: string, init: RequestInit = {}) {
+  const accessToken = await getAccessToken();
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(init.headers ?? {})
+    }
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    try {
+      const payload = text ? JSON.parse(text) as { error?: { message?: string } } : {};
+      throw new Error(payload.error?.message ?? `Google Drive request failed with ${response.status}.`);
+    } catch (error) {
+      if (error instanceof Error && error.message !== "Unexpected end of JSON input") throw error;
+      throw new Error(`Google Drive request failed with ${response.status}.`);
+    }
+  }
+  return text;
+}
+
+async function findChild(parentId: string, name: string, mimeType?: string) {
+  const filters = [`name = '${escapeDriveQuery(name)}'`, `'${parentId}' in parents`, "trashed = false"];
+  if (mimeType) filters.push(`mimeType = '${mimeType}'`);
+  const params = new URLSearchParams({
+    q: filters.join(" and "),
+    fields: "files(id,name,mimeType,webViewLink)",
+    pageSize: "1",
+    supportsAllDrives: "true",
+    includeItemsFromAllDrives: "true"
+  });
+  const result = await driveFetch<{ files: DriveFile[] }>(`${DRIVE_API_BASE}/files?${params.toString()}`);
+  return result.files[0] ?? null;
+}
+
+async function createFolder(parentId: string, name: string) {
+  return driveFetch<DriveFile>(`${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink&supportsAllDrives=true`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      mimeType: FOLDER_MIME,
+      parents: [parentId]
+    })
+  });
+}
+
+
+export type DriveAuditItem = {
+  path: string;
+  exists: boolean;
+  fileId?: string;
+  fileName?: string;
+  error?: string;
+};
+
+export async function findDriveFileByPath(path: string, rootFolderId = process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID ?? "") {
+  if (!rootFolderId) throw new Error("GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.");
+  const parts = path.split("/").map((part) => part.trim()).filter(Boolean);
+  if (!parts.length) return driveFetch<DriveFile>(`${DRIVE_API_BASE}/files/${rootFolderId}?fields=id,name,mimeType,webViewLink&supportsAllDrives=true`);
+  let parentId = rootFolderId;
+  let current: DriveFile | null = null;
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    const isLast = index === parts.length - 1;
+    current = await findChild(parentId, part, isLast ? undefined : FOLDER_MIME);
+    if (!current) return null;
+    parentId = current.id;
+  }
+  return current;
+}
+
+export async function auditDrivePaths(paths: string[]): Promise<DriveAuditItem[]> {
+  const uniquePaths = Array.from(new Set(paths.map((path) => path.trim()).filter(Boolean)));
+  const results: DriveAuditItem[] = [];
+  for (const path of uniquePaths) {
+    try {
+      const file = await findDriveFileByPath(path);
+      results.push({ path, exists: Boolean(file), fileId: file?.id, fileName: file?.name });
+    } catch (error) {
+      results.push({ path, exists: false, error: error instanceof Error ? error.message : "Không kiểm tra được Drive." });
+    }
+  }
+  return results;
+}
+export async function ensureDriveFolderPath(path: string, rootFolderId = process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID ?? "") {
+  if (!rootFolderId) throw new Error("GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.");
+  const parts = path.split("/").map((part) => part.trim()).filter(Boolean);
+  let parentId = rootFolderId;
+  let current: DriveFile | null = null;
+  for (const part of parts) {
+    current = await findChild(parentId, part, FOLDER_MIME) ?? await createFolder(parentId, part);
+    parentId = current.id;
+  }
+  return current ?? driveFetch<DriveFile>(`${DRIVE_API_BASE}/files/${rootFolderId}?fields=id,name,mimeType,webViewLink&supportsAllDrives=true`);
+}
+
+function csvTemplate(stage: AssignmentDriveInput["stage"], fileName: string, assignment: AssignmentDriveInput) {
+  const metadata = `project_batch_member,${assignment.member_code}
+stage,${stage}
+folder_path,${assignment.folder_path}
+
+`;
+  const templates: Record<string, string> = {
+    "articles_raw.csv": "raw_id,source_id,source_name,article_url,canonical_url,headline_raw,lead_raw,body_excerpt_raw,category_raw,subcategory_raw,publish_datetime_raw,crawl_datetime_iso,author_raw,image_url,image_file_name,image_alt,image_caption,image_credit,html_file_name,content_hash,collector_id,crawl_batch_id,collection_note\n",
+    "image_manifest.csv": "raw_id,image_url,local_image_path,image_extension,image_width,image_height,file_size_bytes,is_main_image,image_note\n",
+    "crawl_log.csv": "raw_id,request_url,http_status,fetch_status,crawl_datetime_iso,crawler_version,error_type,error_message\n",
+    "raw_snapshot_manifest.csv": "snapshot_id,created_at,raw_manifest_file,hash_value,crawler_version,note\n",
+    "schema_validation_report.csv": "raw_id,field_name,check_name,status,error_message,resolution_note\n",
+    "metadata_normalized.csv": "raw_id,canonical_url_normalized,source_id,category_raw,category_mapped,publish_datetime_iso,metadata_status,note\n",
+    "text_quality_report.csv": "raw_id,headline_quality_status,issue_code,issue_detail,resolution_note\n",
+    "image_quality_report.csv": "raw_id,image_file_name,file_exists,can_open,width,height,status,note\n",
+    "dedup_report.csv": "raw_id,duplicate_group_id,duplicate_level,keep_status,reason\n",
+    "master_annotation_ready.csv": "sample_id,raw_id,headline_annotation,source_id,category,canonical_url,event_cluster_id,annotation_batch_id\n",
+    "annotation_hidden_metadata.csv": "sample_id,raw_id,lead_raw,image_file_name,html_file_name,collector_id,processor_id\n",
+    "processing_issue_log.csv": "logged_at,raw_id,issue_type,severity,description,resolution,status\n",
+    "annotation_assignments.csv": "sample_id,headline_annotation,assigned_annotator_id,annotation_batch_id,status,note\n",
+    "annotation_drafts.csv": "sample_id,annotator_id,stance_label,clickbait_label,evidence_span,confidence,annotation_note,updated_at\n",
+    "annotation_submissions.csv": "sample_id,annotator_id,stance_label,clickbait_label,evidence_span,submitted_at,status,annotation_note\n",
+    "annotation_decision_log.csv": "sample_id,annotator_id,decision_type,old_value,new_value,reason,decided_at\n"
+  };
+  return metadata + (templates[fileName] ?? "name,value\n");
+}
+
+async function createDriveFile(parentId: string, name: string, content: string | Buffer, mimeType = "text/csv") {
+  const existing = await findChild(parentId, name);
+  if (existing) return existing;
+
+  const boundary = `batch_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  const metadata = JSON.stringify({ name, parents: [parentId], mimeType });
+  const payload = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n`, "utf8"),
+    Buffer.from(`--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`, "utf8"),
+    payload,
+    Buffer.from(`\r\n--${boundary}--\r\n`, "utf8")
+  ]);
+
+  return driveFetch<DriveFile>(`${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,mimeType,webViewLink&supportsAllDrives=true`, {
+    method: "POST",
+    headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+    body
+  });
+}
+
+async function createTextFile(parentId: string, name: string, content: string) {
+  return createDriveFile(parentId, name, content, "text/csv");
+}
+
+async function createOrUpdateTextFile(parentId: string, name: string, content: string, mimeType = "text/csv") {
+  const existing = await findChild(parentId, name);
+  if (!existing) return createDriveFile(parentId, name, content, mimeType);
+  return updateDriveFileContent(existing.id, content, mimeType);
+}
+
+async function downloadDriveText(fileId: string) {
+  return driveTextFetch(`${DRIVE_API_BASE}/files/${fileId}?alt=media&supportsAllDrives=true`);
+}
+
+async function updateDriveFileContent(fileId: string, content: string, mimeType = "text/csv") {
+  return driveFetch<DriveFile>(`${DRIVE_UPLOAD_BASE}/files/${fileId}?uploadType=media&fields=id,name,mimeType,webViewLink&supportsAllDrives=true`, {
+    method: "PATCH",
+    headers: { "Content-Type": mimeType },
+    body: content
+  });
+}
+
+async function appendCsvFile(parentId: string, name: string, row: Record<string, unknown>) {
+  const nextCsv = recordToCsv(row);
+  const existing = await findChild(parentId, name);
+  if (!existing) return createTextFile(parentId, name, nextCsv);
+
+  const currentCsv = await downloadDriveText(existing.id).catch(() => "");
+  const nextLines = nextCsv.split(/\r?\n/).filter(Boolean);
+  const rowLine = nextLines[1] ?? "";
+  const content = currentCsv.trim()
+    ? currentCsv.replace(/\s*$/, "\n") + rowLine + "\n"
+    : nextCsv;
+  return updateDriveFileContent(existing.id, content, "text/csv");
+}
+
+function manifestFiles(fileManifest: unknown) {
+  if (!fileManifest || typeof fileManifest !== "object" || !("files" in fileManifest)) return [];
+  const files = (fileManifest as { files?: unknown }).files;
+  return Array.isArray(files) ? files.filter((file): file is string => typeof file === "string") : [];
+}
+
+export async function ensureAssignmentDriveManifest(assignment: AssignmentDriveInput) {
+  const assignmentFolder = await ensureDriveFolderPath(assignment.folder_path);
+  const createdFiles: DriveFile[] = [];
+  const createdFolders: DriveFile[] = [];
+  const files = manifestFiles(assignment.file_manifest);
+
+  for (const filePath of files) {
+    const relativePath = filePath.replace(new RegExp(`^${assignment.folder_path}/?`), "");
+    const parts = relativePath.split("/").filter(Boolean);
+    if (!parts.length) continue;
+    const isFolder = filePath.endsWith("/");
+    const parentParts = isFolder ? parts : parts.slice(0, -1);
+    const parent = parentParts.length ? await ensureDriveFolderPath(`${assignment.folder_path}/${parentParts.join("/")}`) : assignmentFolder;
+    if (isFolder) {
+      createdFolders.push(parent);
+      continue;
+    }
+    const fileName = parts.at(-1)!;
+    createdFiles.push(await createTextFile(parent.id, fileName, csvTemplate(assignment.stage, fileName, assignment)));
+  }
+
+  return {
+    folderId: assignmentFolder.id,
+    folderUrl: assignmentFolder.webViewLink,
+    files: createdFiles,
+    folders: createdFolders
+  };
+}
+
+function csvEscape(value: unknown) {
+  const valueText = value == null ? "" : String(value);
+  return /[",\r\n]/.test(valueText) ? '"' + valueText.replace(/"/g, '""') + '"' : valueText;
+}
+
+export function recordsToCsv(rows: Record<string, unknown>[], preferredHeaders?: string[]) {
+  const headers = preferredHeaders?.length
+    ? preferredHeaders
+    : Array.from(rows.reduce((set, row) => {
+      Object.keys(row).forEach((key) => set.add(key));
+      return set;
+    }, new Set<string>()));
+  return [headers.join(","), ...rows.map((row) => headers.map((key) => csvEscape(row[key])).join(","))].join("\n") + "\n";
+}
+
+function recordToCsv(row: Record<string, unknown>) {
+  return recordsToCsv([row]);
+}
+
+function safeDriveSegment(value: string) {
+  return value
+    .trim()
+    .replace(/[\/:*?"<>|#%{}~&]/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+export function rawSourceDriveFolder(sourceId: string, sourceName?: string | null) {
+  const cleanSourceId = safeDriveSegment(sourceId || "SRC_UNKNOWN");
+  const cleanSourceName = safeDriveSegment(sourceName || "");
+  return cleanSourceName ? `${cleanSourceId}_${cleanSourceName}` : cleanSourceId;
+}
+
+export function rawDriveBasePath(sourceId: string, month: string, sourceName?: string | null) {
+  return `02_Raw_Data/${rawSourceDriveFolder(sourceId, sourceName)}/${month}`;
+}
+
+export async function uploadCollectionRawToDrive(input: CollectionDriveSnapshotInput) {
+  const basePath = rawDriveBasePath(input.sourceId, input.month, input.sourceName);
+  const metadataFolder = await ensureDriveFolderPath(`${basePath}/metadata`);
+  const htmlFolder = await ensureDriveFolderPath(`${basePath}/html`);
+  const imagesFolder = await ensureDriveFolderPath(`${basePath}/images`);
+  const logsFolder = await ensureDriveFolderPath(`${basePath}/logs`);
+  const masterFolder = await ensureDriveFolderPath("02_Raw_Data/Master_Manifests");
+  const files: DriveFile[] = [];
+
+  files.push(await appendCsvFile(metadataFolder.id, `articles_raw_${input.sourceId}_${input.month}.csv`, input.rows.articlesRaw));
+  files.push(await appendCsvFile(metadataFolder.id, `image_manifest_${input.sourceId}_${input.month}.csv`, input.rows.imageManifest));
+  files.push(await appendCsvFile(logsFolder.id, `crawl_log_${input.sourceId}_${input.month}.csv`, input.rows.crawlLog));
+  files.push(await appendCsvFile(masterFolder.id, "articles_raw_master.csv", input.rows.articlesRaw));
+  files.push(await appendCsvFile(masterFolder.id, "image_manifest_master.csv", input.rows.imageManifest));
+  files.push(await appendCsvFile(masterFolder.id, "crawl_log_master.csv", input.rows.crawlLog));
+
+  if (input.htmlContent?.length) {
+    files.push(await createDriveFile(htmlFolder.id, input.htmlFileName, input.htmlContent, "application/gzip"));
+  }
+
+  if (input.imageUpload?.base64) {
+    files.push(await createDriveFile(imagesFolder.id, input.imageFileName, Buffer.from(input.imageUpload.base64, "base64"), input.imageUpload.mimeType || "application/octet-stream"));
+  }
+
+  return { basePath, metadataFolder, htmlFolder, imagesFolder, logsFolder, masterFolder, files };
+}
+
+export function isGoogleDriveConfigured() {
+  const hasServiceAccount = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
+  const hasOAuth = Boolean(
+    process.env.GOOGLE_OAUTH_CLIENT_ID &&
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET &&
+    process.env.GOOGLE_OAUTH_REFRESH_TOKEN
+  );
+  return Boolean((hasOAuth || hasServiceAccount) && process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID);
+}
+
+
+type ProcessedDriveSnapshotInput = {
+  runCode: string;
+  sampleId: string;
+  rawId: string;
+  overallStatus: "VALID" | "REVIEW" | "REJECTED";
+  processedRow: Record<string, unknown>;
+  annotationReadyRow?: Record<string, unknown> | null;
+  issueRow?: Record<string, unknown> | null;
+};
+
+export async function uploadProcessedSampleToDrive(input: ProcessedDriveSnapshotInput) {
+  const basePath = "03_Processed_Data";
+  const recordsFolder = await ensureDriveFolderPath("03_Processed_Data/03_Text_Processing/normalized_text");
+  const annotationReadyFolder = await ensureDriveFolderPath("03_Processed_Data/07_Annotation_Ready/main_batches");
+  const reportsFolder = await ensureDriveFolderPath("03_Processed_Data/08_Processing_Reports");
+  const files: DriveFile[] = [];
+
+  files.push(await createTextFile(recordsFolder.id, `${input.runCode}_${input.sampleId}_master_processed_v0.1.csv`, recordToCsv(input.processedRow)));
+
+  if (input.overallStatus === "VALID" && input.annotationReadyRow) {
+    files.push(await createTextFile(annotationReadyFolder.id, `${input.runCode}_${input.sampleId}_master_annotation_ready.csv`, recordToCsv(input.annotationReadyRow)));
+  }
+
+  if (input.overallStatus !== "VALID" && input.issueRow) {
+    const reportName = input.overallStatus === "REJECTED" ? `${input.runCode}_${input.rawId}_Rejection_Report.csv` : `${input.runCode}_${input.rawId}_processing_issue_log.csv`;
+    files.push(await createTextFile(reportsFolder.id, reportName, recordToCsv(input.issueRow)));
+  }
+
+  return { basePath, recordsFolder, annotationReadyFolder, reportsFolder, files };
+}
+
+
+type ProcessingInputSnapshotDriveInput = {
+  runCode: string;
+  snapshotName: string;
+  snapshotRow: Record<string, unknown>;
+  articlesRawRows: Record<string, unknown>[];
+  imageManifestRows: Record<string, unknown>[];
+  crawlLogRows: Record<string, unknown>[];
+};
+
+export async function uploadProcessingInputSnapshotToDrive(input: ProcessingInputSnapshotDriveInput) {
+  const basePath = `03_Processed_Data/01_Input_Snapshots/${input.snapshotName}`;
+  const folder = await ensureDriveFolderPath(basePath);
+  const files: DriveFile[] = [];
+  files.push(await createOrUpdateTextFile(folder.id, "raw_snapshot_manifest.csv", recordsToCsv([input.snapshotRow])));
+  files.push(await createOrUpdateTextFile(folder.id, "articles_raw_snapshot.csv", recordsToCsv(input.articlesRawRows)));
+  files.push(await createOrUpdateTextFile(folder.id, "image_manifest_snapshot.csv", recordsToCsv(input.imageManifestRows)));
+  files.push(await createOrUpdateTextFile(folder.id, "crawl_log_snapshot.csv", recordsToCsv(input.crawlLogRows)));
+  files.push(await createOrUpdateTextFile(folder.id, "README.md", `# ${input.snapshotName}\n\nProcessing run: ${input.runCode}\nCreated at: ${new Date().toISOString()}\n\nThis folder freezes raw manifests before processing. Raw data must not be edited in place after this snapshot.\n`, "text/markdown"));
+  return { basePath, folder, files };
+}
+
+type ProcessingBatchDriveInput = {
+  runCode: string;
+  processingVersion: string;
+  processedRows: Record<string, unknown>[];
+  annotationReadyRows: Record<string, unknown>[];
+  hiddenMetadataRows: Record<string, unknown>[];
+  rejectedRows: Record<string, unknown>[];
+  reviewRows: Record<string, unknown>[];
+  imageManifestRows: Record<string, unknown>[];
+  duplicateRows: Record<string, unknown>[];
+  eventRows: Record<string, unknown>[];
+  summaryRows: Record<string, unknown>[];
+};
+
+export async function uploadProcessingBatchOutputsToDrive(input: ProcessingBatchDriveInput) {
+  const schemaValidFolder = await ensureDriveFolderPath("03_Processed_Data/02_Schema_Validation/valid_records");
+  const schemaInvalidFolder = await ensureDriveFolderPath("03_Processed_Data/02_Schema_Validation/invalid_records");
+  const schemaReportsFolder = await ensureDriveFolderPath("03_Processed_Data/02_Schema_Validation/schema_reports");
+  const textFolder = await ensureDriveFolderPath("03_Processed_Data/03_Text_Processing/normalized_text");
+  const textReportsFolder = await ensureDriveFolderPath("03_Processed_Data/03_Text_Processing/text_quality_reports");
+  const dedupReportsFolder = await ensureDriveFolderPath("03_Processed_Data/04_Deduplication/dedup_reports");
+  const duplicateClustersFolder = await ensureDriveFolderPath("03_Processed_Data/04_Deduplication/duplicate_clusters");
+  const imageReportsFolder = await ensureDriveFolderPath("03_Processed_Data/05_Image_Processing/image_reports");
+  const eventFolder = await ensureDriveFolderPath("03_Processed_Data/06_Event_Clustering");
+  const annotationReadyFolder = await ensureDriveFolderPath("03_Processed_Data/07_Annotation_Ready");
+  const mainBatchFolder = await ensureDriveFolderPath("03_Processed_Data/07_Annotation_Ready/main_batches");
+  const hiddenMetadataFolder = await ensureDriveFolderPath("03_Processed_Data/07_Annotation_Ready/hidden_metadata");
+  const reportsFolder = await ensureDriveFolderPath("03_Processed_Data/08_Processing_Reports");
+  const archiveFolder = await ensureDriveFolderPath("03_Processed_Data/09_Archive/rejected_records");
+  const files: DriveFile[] = [];
+  const annotationReadyVersion = input.processingVersion === "v0.1" ? "v0.9" : input.processingVersion;
+  const validRows = input.processedRows.filter((row) => row.overall_status === "VALID");
+  const invalidRows = input.processedRows.filter((row) => row.overall_status !== "VALID");
+
+  files.push(await createOrUpdateTextFile(schemaValidFolder.id, `${input.runCode}_valid_records.csv`, recordsToCsv(validRows)));
+  files.push(await createOrUpdateTextFile(schemaInvalidFolder.id, `${input.runCode}_invalid_records.csv`, recordsToCsv(invalidRows)));
+  files.push(await createOrUpdateTextFile(schemaReportsFolder.id, `${input.runCode}_schema_validation_report.csv`, recordsToCsv(input.summaryRows)));
+  files.push(await createOrUpdateTextFile(textFolder.id, `${input.runCode}_master_processed_${input.processingVersion}.csv`, recordsToCsv(input.processedRows)));
+  files.push(await createOrUpdateTextFile(textReportsFolder.id, `${input.runCode}_text_quality_report.csv`, recordsToCsv(input.reviewRows)));
+  files.push(await createOrUpdateTextFile(dedupReportsFolder.id, `${input.runCode}_deduplication_report.csv`, recordsToCsv(input.duplicateRows)));
+  files.push(await createOrUpdateTextFile(duplicateClustersFolder.id, `${input.runCode}_duplicate_clusters.csv`, recordsToCsv(input.duplicateRows)));
+  files.push(await createOrUpdateTextFile(imageReportsFolder.id, `${input.runCode}_image_manifest_processed.csv`, recordsToCsv(input.imageManifestRows)));
+  files.push(await createOrUpdateTextFile(eventFolder.id, `${input.runCode}_event_clusters.csv`, recordsToCsv(input.eventRows)));
+  files.push(await createOrUpdateTextFile(annotationReadyFolder.id, `${input.runCode}_master_annotation_ready_${annotationReadyVersion}.csv`, recordsToCsv(input.annotationReadyRows, ["sample_id", "headline_annotation", "batch_id", "annotation_status"])));
+  files.push(await createOrUpdateTextFile(mainBatchFolder.id, `${input.runCode}_annotation_batch.csv`, recordsToCsv(input.annotationReadyRows, ["sample_id", "headline_annotation", "batch_id", "annotation_status"])));
+  files.push(await createOrUpdateTextFile(hiddenMetadataFolder.id, `${input.runCode}_annotation_hidden_metadata.csv`, recordsToCsv(input.hiddenMetadataRows)));
+  files.push(await createOrUpdateTextFile(reportsFolder.id, `${input.runCode}_Processing_Summary.csv`, recordsToCsv(input.summaryRows)));
+  files.push(await createOrUpdateTextFile(reportsFolder.id, `${input.runCode}_Processing_Issue_Log.csv`, recordsToCsv(input.reviewRows)));
+  files.push(await createOrUpdateTextFile(reportsFolder.id, `${input.runCode}_Rejection_Report.csv`, recordsToCsv(input.rejectedRows)));
+  files.push(await createOrUpdateTextFile(reportsFolder.id, `${input.runCode}_Data_Statistics.csv`, recordsToCsv(input.summaryRows)));
+  files.push(await createOrUpdateTextFile(archiveFolder.id, `${input.runCode}_rejected_records.csv`, recordsToCsv(input.rejectedRows)));
+
+  return { basePath: "03_Processed_Data", files };
+}
+
+type FinalDatasetDriveInput = {
+  version: string;
+  records: Record<string, unknown>[];
+  generatedBy: string;
+};
+
+export async function uploadFinalDatasetToDrive(input: FinalDatasetDriveInput) {
+  const finalFolder = await ensureDriveFolderPath("06_Final_Dataset");
+  const imageFolder = await ensureDriveFolderPath("06_Final_Dataset/Images");
+  const reportsFolder = await ensureDriveFolderPath("06_Final_Dataset/Reports");
+  const files: DriveFile[] = [];
+  const datasetName = `ViClickStance_${input.version}.csv`;
+  const datasetHeaders = ["version", "sample_id", "source", "category", "url", "publish_datetime", "headline_raw", "headline_clean", "lead", "thumbnail_url", "image_path", "crawl_datetime", "image_status", "duplicate_status", "clickbait_label", "HED", "BST", "ATT", "SLF", "FSD", "CGB", "EI", "evidence_spans", "annotator_id", "annotation_note"];
+  files.push(await createTextFile(finalFolder.id, datasetName, recordsToCsv(input.records, datasetHeaders)));
+
+  const categories = input.records.reduce((counts, row) => {
+    const key = String(row.category ?? "UNKNOWN");
+    counts[key] = Number(counts[key] ?? 0) + 1;
+    return counts;
+  }, {} as Record<string, number>);
+  const statsRows = [
+    { metric: "total_records", value: input.records.length },
+    ...Object.entries(categories).map(([category, count]) => ({ metric: `category_${category}`, value: count }))
+  ];
+  files.push(await createTextFile(finalFolder.id, "Dataset_Statistics.csv", recordsToCsv(statsRows)));
+  files.push(await createTextFile(finalFolder.id, "Data_Dictionary.csv", recordsToCsv(datasetHeaders.map((field) => ({ field, description: "" })))));
+  files.push(await createDriveFile(reportsFolder.id, "Changelog.md", `# ViClickStance ${input.version}\n\n- Generated at: ${new Date().toISOString()}\n- Generated by: ${input.generatedBy}\n- Records: ${input.records.length}\n`, "text/markdown"));
+
+  return { basePath: "06_Final_Dataset", finalFolder, imageFolder, reportsFolder, files };
+}
+export async function trashDriveFile(fileId: string) {
+  if (!fileId) return null;
+  return driveFetch<DriveFile>(`${DRIVE_API_BASE}/files/${fileId}?fields=id,name,trashed&supportsAllDrives=true`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trashed: true })
+  });
+}
+export async function uploadDeletedBatchBackupToDrive(input: {
+  batchCode: string;
+  deletedBy: string;
+  retentionDays: number;
+  backup: Record<string, unknown>;
+}) {
+  const deletedAt = new Date();
+  const dateKey = deletedAt.toISOString().slice(0, 19).replaceAll(":", "").replace("T", "_");
+  const folder = await ensureDriveFolderPath(`07_Archive/Deleted_Batches/${input.batchCode}_${dateKey}`);
+  const expiresAt = new Date(deletedAt.getTime() + input.retentionDays * 24 * 60 * 60 * 1000).toISOString();
+  const manifest = {
+    batch_code: input.batchCode,
+    deleted_by: input.deletedBy,
+    deleted_at: deletedAt.toISOString(),
+    retention_days: input.retentionDays,
+    expires_at: expiresAt,
+    note: "Force-delete backup. Keep until expires_at, then review before permanent removal."
+  };
+  const files = [
+    await createDriveFile(folder.id, "backup_manifest.json", JSON.stringify(manifest, null, 2), "application/json"),
+    await createDriveFile(folder.id, "batch_backup.json", JSON.stringify(input.backup, null, 2), "application/json")
+  ];
+  return { folder, files, manifest };
+}
+
+

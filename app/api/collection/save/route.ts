@@ -1,0 +1,391 @@
+import { gzipSync } from "zlib";
+import { z } from "zod";
+import { isAppRole } from "@/lib/auth-roles";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { isGoogleDriveConfigured, rawDriveBasePath, uploadCollectionRawToDrive } from "@/lib/google-drive";
+
+
+const collectionSaveRoles = new Set(["PROJECT_MANAGER", "STUDENT_LEADER", "COLLECTION_MEMBER"]);
+const lockedCollectionStatuses = new Set(["READY_FOR_PROCESSING", "PARTIAL_PROCESSING", "PROCESSING", "PROCESSED", "READY_FOR_ANNOTATION"]);
+
+function normalizeCollectionStatus(status: unknown) {
+  return String(status ?? "OPEN").trim().toUpperCase().replace(/\s+/g, "_");
+}
+
+function isCollectionLocked(status: unknown) {
+  return lockedCollectionStatuses.has(normalizeCollectionStatus(status));
+}
+
+function getBearerToken(request: Request) {
+  const authorization = request.headers.get("authorization") ?? "";
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
+  return match?.[1] ?? "";
+}
+
+async function requireCollectionSaveRole(request: Request) {
+  if (!supabaseAdmin) {
+    return { response: Response.json({ success: false, message: "Thiếu SUPABASE_SERVICE_ROLE_KEY trên server." }, { status: 500 }) };
+  }
+
+  const token = getBearerToken(request);
+  if (!token) {
+    return { response: Response.json({ success: false, message: "Bạn cần đăng nhập trước khi lưu raw sample." }, { status: 401 }) };
+  }
+
+  const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(token);
+  if (userError || !userData.user) {
+    return { response: Response.json({ success: false, message: "Phiên đăng nhập không hợp lệ hoặc đã hết hạn." }, { status: 401 }) };
+  }
+
+  const { data: profile, error: profileError } = await supabaseAdmin!
+    .from("profiles")
+    .select("id, role, is_active")
+    .eq("id", userData.user.id)
+    .maybeSingle();
+
+  if (profileError) {
+    return { response: Response.json({ success: false, message: profileError.message }, { status: 500 }) };
+  }
+
+  if (!profile || !profile.is_active || !isAppRole(profile.role) || !collectionSaveRoles.has(profile.role)) {
+    return { response: Response.json({ success: false, message: "Tài khoản chưa có quyền lưu dữ liệu thu thập." }, { status: 403 }) };
+  }
+
+  return { userId: userData.user.id };
+}
+
+function missingColumnName(message: string) {
+  return message.match(/Could not find the '([^']+)' column/)?.[1] ?? null;
+}
+
+async function insertRawArticle(payload: Record<string, unknown>) {
+  const workingPayload = { ...payload };
+  const removedColumns: string[] = [];
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const { data, error } = await supabaseAdmin!
+      .from("raw_articles")
+      .insert(workingPayload)
+      .select("raw_id")
+      .single();
+    if (!error) return { rawId: data.raw_id as string, removedColumns };
+    const column = missingColumnName(error.message);
+    if (!column || !(column in workingPayload)) throw error;
+    delete workingPayload[column];
+    removedColumns.push(column);
+  }
+  throw new Error("raw_articles schema cache is missing too many columns.");
+}
+
+async function updateRawDriveStatus(rawId: string, status: "SUCCESS" | "FAILED" | "SKIPPED", errorMessage = "") {
+  const payload: Record<string, unknown> = {
+    drive_upload_status: status,
+    drive_error: errorMessage || null,
+    drive_uploaded_at: status === "SUCCESS" ? new Date().toISOString() : null
+  };
+  const { error } = await supabaseAdmin!
+    .from("raw_articles")
+    .update(payload)
+    .eq("raw_id", rawId);
+  if (!error) return "";
+  const column = missingColumnName(error.message);
+  return column && column in payload ? `Drive status ch\u01b0a c\u00f3 c\u1ed9t ${column} trong Supabase.` : error.message;
+}
+
+const recordSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null(), z.undefined()]));
+
+const saveCollectionSchema = z.object({
+  selectedBatch: z.object({
+    id: z.string().min(1),
+    sourceId: z.string().min(1),
+    month: z.string().regex(/^\d{4}-\d{2}$/),
+    category: z.string().min(1),
+    target: z.number().int().positive(),
+    nextSequence: z.number().int().positive(),
+    assignee: z.string().min(1)
+  }),
+  nextSequence: z.number().int().positive(),
+  rows: z.object({
+    articlesRaw: recordSchema,
+    imageManifest: recordSchema,
+    crawlLog: recordSchema
+  }),
+  imageUpload: z.object({
+    base64: z.string().min(1),
+    mimeType: z.string().min(1),
+    originalName: z.string().optional()
+  }).optional().nullable()
+});
+
+export async function POST(request: Request) {
+  const auth = await requireCollectionSaveRole(request);
+  if ("response" in auth) return auth.response;
+
+  const parsed = saveCollectionSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    return Response.json({ success: false, message: "Payload lưu raw không hợp lệ.", issues: parsed.error.flatten() }, { status: 400 });
+  }
+
+  const { selectedBatch, nextSequence, rows, imageUpload } = parsed.data;
+  const article = rows.articlesRaw;
+  const image = rows.imageManifest;
+  const log = rows.crawlLog;
+  const rawId = stringValue(article.raw_id);
+
+  if (!rawId) {
+    return Response.json({ success: false, message: "Thiếu raw_id." }, { status: 400 });
+  }
+
+  let insertedRawId: string | null = null;
+
+  try {
+    const { data: existingBatch, error: existingBatchError } = await supabaseAdmin!
+      .from("collection_batches")
+      .select("crawl_batch_id, status")
+      .eq("crawl_batch_id", selectedBatch.id)
+      .maybeSingle();
+    if (existingBatchError) throw existingBatchError;
+    if (isCollectionLocked(existingBatch?.status)) {
+      return Response.json({ success: false, message: "Batch này đã gửi sang Xử lý, không thể lưu thêm raw." }, { status: 409 });
+    }
+
+    const batchPayload = {
+      crawl_batch_id: selectedBatch.id,
+      source_id: selectedBatch.sourceId,
+      batch_month: selectedBatch.month,
+      project_category: selectedBatch.category,
+      target_count: selectedBatch.target,
+      next_sequence: nextSequence,
+      assignee_code: selectedBatch.assignee,
+      status: existingBatch?.status ?? "OPEN"
+    };
+
+    if (!existingBatch) {
+      const { error: batchError } = await supabaseAdmin!
+        .from("collection_batches")
+        .insert(batchPayload);
+      if (batchError) throw batchError;
+    }
+
+    const sourceId = stringValue(article.source_id);
+    const sourceName = stringValue(article.source_name);
+    const month = selectedBatch.month;
+    const canonicalImageExtension = normalizeImageExtension(image.image_extension || stringValue(article.image_file_name).split(".").pop() || imageUpload?.mimeType?.split("/").pop());
+    const canonicalImageFileName = `${rawId}.${canonicalImageExtension}`;
+    const canonicalHtmlFileName = `${rawId}.html.gz`;
+    const driveBasePath = rawDriveBasePath(sourceId, month, sourceName);
+    const rawArticlePayload = {
+      raw_id: rawId,
+      source_id: sourceId,
+      source_name: sourceName,
+      source_domain: stringValue(article.source_domain),
+      article_url: stringValue(article.article_url),
+      canonical_url: stringValue(article.canonical_url),
+      headline_raw: stringValue(article.headline_raw),
+      lead_raw: stringValue(article.lead_raw),
+      body_excerpt_raw: stringValue(article.body_excerpt_raw),
+      body_word_count: intValue(article.body_word_count),
+      category_raw: stringValue(article.category_raw),
+      subcategory_raw: nullableString(article.subcategory_raw),
+      project_category: stringValue(article.project_category),
+      publish_datetime_raw: stringValue(article.publish_datetime_raw) || stringValue(article.publish_datetime_iso),
+      publish_datetime_iso: stringValue(article.publish_datetime_iso) || stringValue(article.publish_datetime_raw),
+      updated_datetime_iso: nullableString(article.updated_datetime_iso),
+      timezone: stringValue(article.timezone) || "Asia/Ho_Chi_Minh",
+      crawl_datetime_iso: stringValue(article.crawl_datetime_iso),
+      author_raw: nullableString(article.author_raw),
+      article_type: normalizeArticleType(article.article_type),
+      language: stringValue(article.language) || "vi",
+      thumbnail_url: stringValue(article.thumbnail_url),
+      image_file_name: canonicalImageFileName,
+      image_alt: nullableString(article.image_alt),
+      image_caption: nullableString(article.image_caption),
+      image_credit: nullableString(article.image_credit),
+      html_file_name: canonicalHtmlFileName,
+      http_status: intValue(article.http_status),
+      page_status: normalizePageStatus(article.page_status),
+      paywall_flag: intFlagValue(article.paywall_flag),
+      sponsored_flag: intFlagValue(article.sponsored_flag),
+      collector_id: stringValue(article.collector_id),
+      crawl_batch_id: stringValue(article.crawl_batch_id),
+      collection_note: nullableString(article.collection_note),
+      drive_html_path: `${driveBasePath}/html/${canonicalHtmlFileName}`,
+      drive_metadata_path: `${driveBasePath}/metadata/articles_raw_${sourceId}_${month}.csv`,
+      created_by: auth.userId
+    };
+
+    const rawInsert = await insertRawArticle(rawArticlePayload);
+    insertedRawId = rawInsert.rawId;
+
+    const imagePayload = {
+      raw_id: rawId,
+      image_url: stringValue(image.image_url),
+      local_image_path: `${driveBasePath}/images/${canonicalImageFileName}`,
+      image_extension: canonicalImageExtension,
+      mime_type: nullableString(image.mime_type),
+      image_width: intValue(image.image_width),
+      image_height: intValue(image.image_height),
+      file_size_bytes: intValue(image.file_size_bytes),
+      sha256: nullableString(image.sha256),
+      download_status: stringValue(image.download_status),
+      is_main_image: intFlagValue(image.is_main_image, 1),
+      is_placeholder: intFlagValue(image.is_placeholder, 0),
+      image_note: nullableString(image.image_note)
+    };
+
+    const { error: imageError } = await supabaseAdmin!.from("image_manifest").insert(imagePayload);
+    if (imageError) throw imageError;
+
+    const logPayload = {
+      request_id: stringValue(log.request_id),
+      raw_id: rawId,
+      requested_url: stringValue(log.requested_url),
+      final_url: nullableString(log.final_url),
+      request_datetime: stringValue(log.request_datetime),
+      http_status: intValue(log.http_status),
+      retry_count: intValue(log.retry_count) ?? 0,
+      content_type: nullableString(log.content_type),
+      elapsed_ms: intValue(log.elapsed_ms),
+      error_type: nullableString(log.error_type),
+      error_message: nullableString(log.error_message),
+      crawler_version: stringValue(log.crawler_version)
+    };
+
+    const { error: logError } = await supabaseAdmin!.from("crawl_logs").insert(logPayload);
+    if (logError) throw logError;
+
+    const nextBatchSequence = nextSequence + 1;
+    await supabaseAdmin!
+      .from("collection_batches")
+      .update({ next_sequence: nextBatchSequence })
+      .eq("crawl_batch_id", selectedBatch.id);
+
+    let driveResult: Awaited<ReturnType<typeof uploadCollectionRawToDrive>> | null = null;
+    let driveWarning = "";
+    let driveStatus: "SUCCESS" | "FAILED" | "SKIPPED" = "SKIPPED";
+    if (isGoogleDriveConfigured()) {
+      try {
+        const htmlContent = await fetchArticleHtmlGzip(stringValue(article.article_url));
+        if (!htmlContent?.length) {
+          throw new Error("Không tải được HTML gốc để lưu lên Drive.");
+        }
+        const normalizedRows = {
+          articlesRaw: { ...rows.articlesRaw, image_file_name: canonicalImageFileName, html_file_name: canonicalHtmlFileName },
+          imageManifest: { ...rows.imageManifest, local_image_path: `${driveBasePath}/images/${canonicalImageFileName}`, image_extension: canonicalImageExtension },
+          crawlLog: rows.crawlLog
+        };
+        driveResult = await uploadCollectionRawToDrive({
+          rawId,
+          sourceId,
+          sourceName,
+          month,
+          imageFileName: canonicalImageFileName,
+          htmlFileName: canonicalHtmlFileName,
+          rows: normalizedRows,
+          imageUpload: imageUpload ? { base64: imageUpload.base64, mimeType: imageUpload.mimeType } : null,
+          htmlContent
+        });
+        driveStatus = "SUCCESS";
+      } catch (error) {
+        driveStatus = "FAILED";
+        driveWarning = error instanceof Error ? error.message : "Kh\u00f4ng upload \u0111\u01b0\u1ee3c raw l\u00ean Google Drive.";
+      }
+    } else {
+      driveStatus = "SKIPPED";
+      driveWarning = "Google Drive ch\u01b0a \u0111\u01b0\u1ee3c c\u1ea5u h\u00ecnh tr\u00ean server.";
+    }
+
+    const driveStatusWarning = await updateRawDriveStatus(rawId, driveStatus, driveWarning);
+    if (driveStatusWarning) driveWarning = driveWarning ? `${driveWarning} ${driveStatusWarning}` : driveStatusWarning;
+
+    return Response.json({
+      success: true,
+      rawId,
+      nextSequence: nextBatchSequence,
+      drive: driveResult ? {
+        basePath: driveResult.basePath,
+        metadataFolderUrl: driveResult.metadataFolder.webViewLink,
+        htmlFolderUrl: driveResult.htmlFolder.webViewLink,
+        imagesFolderUrl: driveResult.imagesFolder.webViewLink,
+        fileCount: driveResult.files.length,
+        files: driveResult.files.map((file) => ({ name: file.name, url: file.webViewLink }))
+      } : null,
+      driveWarning,
+      driveStatus,
+      message: driveWarning
+        ? `Đã ghi ${rawId} vào Supabase. Drive: ${driveWarning}`
+        : `Đã ghi ${rawId} vào Supabase và Google Drive.`
+    });
+  } catch (error) {
+    if (insertedRawId) {
+      await supabaseAdmin!.from("raw_articles").delete().eq("raw_id", insertedRawId);
+    }
+
+    return Response.json({
+      success: false,
+      message: error instanceof Error ? error.message : typeof error === "object" && error && "message" in error ? String((error as { message?: unknown }).message) : "Không lưu được raw sample vào Supabase."
+    }, { status: 500 });
+  }
+}
+
+function normalizeImageExtension(value: unknown) {
+  const extension = stringValue(value).replace(/^\./, "").toLowerCase();
+  return ["jpg", "jpeg", "png", "webp"].includes(extension) ? extension : "jpg";
+}
+function stringValue(value: unknown) {
+  return typeof value === "string" ? value.trim() : typeof value === "number" || typeof value === "boolean" ? String(value) : "";
+}
+
+function nullableString(value: unknown) {
+  const text = stringValue(value);
+  return text ? text : null;
+}
+
+function intValue(value: unknown) {
+  const text = stringValue(value);
+  if (!text) return null;
+  const parsed = Number.parseInt(text, 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function intFlagValue(value: unknown, fallback = 0) {
+  const text = stringValue(value).toLowerCase();
+  if (["true", "1", "yes", "có"].includes(text)) return 1;
+  if (["false", "0", "no", "không"].includes(text)) return 0;
+  return fallback;
+}
+
+function normalizeArticleType(value: unknown) {
+  const text = stringValue(value).toLowerCase();
+  if (["analysis", "interview", "opinion", "other"].includes(text)) return text;
+  return "News";
+}
+
+function normalizePageStatus(value: unknown) {
+  const text = stringValue(value).toLowerCase();
+  if (["valid", "rejected", "error", "review"].includes(text)) return text;
+  if (["active", "ok", "success"].includes(text)) return "valid";
+  return "review";
+}
+
+async function fetchArticleHtmlGzip(url: string) {
+  if (!url) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(url, {
+      headers: { "User-Agent": "ViClickStanceBot/0.1 (+data collection audit)" },
+      signal: controller.signal
+    });
+    if (!response.ok) return null;
+    const html = await response.text();
+    return html ? gzipSync(Buffer.from(html, "utf8")) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+
+
+

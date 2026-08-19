@@ -1,0 +1,144 @@
+﻿import { processingMembers } from "@/lib/project-personnel";
+import { requireApiProfile } from "@/lib/api-auth";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+
+const activeRunStatuses = ["READY", "PROCESSING", "REVIEW", "RUNNING", "READY_FOR_ANNOTATION"];
+
+
+async function getActiveProcessors() {
+  const { data: usersData, error: usersError } = await supabaseAdmin!.auth.admin.listUsers({ page: 1, perPage: 200 });
+  if (usersError) throw new Error(usersError.message);
+
+  const processorUsers = (usersData.users ?? [])
+    .map((user) => ({ id: user.id, code: user.email?.split("@")[0]?.toUpperCase() ?? "", email: user.email ?? null }))
+    .filter((user) => /^P\d{2}$/.test(user.code));
+  if (!processorUsers.length) return [];
+
+  const { data: profiles, error: profilesError } = await supabaseAdmin!
+    .from("profiles")
+    .select("id, full_name, role, is_active")
+    .in("id", processorUsers.map((user) => user.id));
+  if (profilesError) throw new Error(profilesError.message);
+
+  const profileById = new Map((profiles ?? []).map((profile) => [profile.id, profile]));
+  return processorUsers
+    .map((user) => ({ ...user, profile: profileById.get(user.id), roster: processingMembers.find((member) => member.code === user.code) }))
+    .filter((user) => user.profile?.role === "PROCESSING_MEMBER" && user.profile?.is_active && user.roster)
+    .map((user) => ({ ...user.roster!, name: user.profile?.full_name || user.roster!.name, email: user.email ?? user.roster!.email }))
+    .sort((a, b) => a.code.localeCompare(b.code));
+}
+
+function getProfileCode(fullName: string | null, email: string | null) {
+  const nameCode = fullName?.match(/^[A-Z]\d{2}/)?.[0];
+  const emailCode = email?.match(/^([a-z]\d{2})@/i)?.[1]?.toUpperCase();
+  return nameCode ?? emailCode ?? null;
+}
+
+export async function GET(request: Request) {
+  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "PROCESSING_MEMBER"]);
+  if ("response" in auth) return auth.response;
+
+  const [runsResult, activeProcessorsResult] = await Promise.all([
+    supabaseAdmin!
+      .from("processing_runs")
+      .select("id, run_code, collection_batch_id, raw_snapshot_id, handoff_type, run_sequence, input_count, assigned_processor_code, status, started_at, run_note")
+      .in("status", activeRunStatuses)
+      .not("collection_batch_id", "is", null)
+      .order("started_at", { ascending: false })
+      .limit(100),
+    getActiveProcessors()
+  ]);
+  const { data: runs, error } = runsResult;
+  const activeProcessors = activeProcessorsResult;
+  if (error) return Response.json({ success: false, message: error.message }, { status: 500 });
+
+  const allRuns = runs ?? [];
+  const profileCode = getProfileCode(auth.profile.full_name, auth.profile.email);
+  const visibleRuns = auth.profile.role === "PROCESSING_MEMBER"
+    ? (runs ?? []).filter((run) => {
+      const assignee = (run.assigned_processor_code ?? "").toUpperCase();
+      return assignee === profileCode || (!assignee && run.status === "READY");
+    })
+    : allRuns;
+
+  const batchIds = [...new Set(visibleRuns.map((run) => run.collection_batch_id).filter(Boolean))];
+  const { data: batches, error: batchError } = batchIds.length ? await supabaseAdmin!
+    .from("collection_batches")
+    .select("crawl_batch_id, project_batch_id, source_id, batch_month, project_category, assignee_code, target_count")
+    .in("crawl_batch_id", batchIds) : { data: [], error: null };
+  if (batchError) return Response.json({ success: false, message: batchError.message }, { status: 500 });
+
+  const batchMap = new Map((batches ?? []).map((batch) => [batch.crawl_batch_id, batch]));
+  const projectBatchIds = [...new Set((batches ?? []).map((batch) => batch.project_batch_id).filter(Boolean))];
+  const { data: projectBatches, error: projectBatchError } = projectBatchIds.length ? await supabaseAdmin!
+    .from("project_batches")
+    .select("id, project_batch_code, batch_title, target_count, source_ids, category_codes, month_start, month_end, deadline, status")
+    .in("id", projectBatchIds) : { data: [], error: null };
+  if (projectBatchError) return Response.json({ success: false, message: projectBatchError.message }, { status: 500 });
+  const projectBatchMap = new Map((projectBatches ?? []).map((batch) => [batch.id, batch]));
+  const counts = await Promise.all(allRuns.map(async (run) => {
+    const [valid, review, rejected] = await Promise.all([
+      supabaseAdmin!.from("processed_samples").select("*", { count: "exact", head: true }).eq("processing_run_id", run.id).eq("overall_status", "VALID"),
+      supabaseAdmin!.from("processed_samples").select("*", { count: "exact", head: true }).eq("processing_run_id", run.id).eq("overall_status", "REVIEW"),
+      supabaseAdmin!.from("processed_samples").select("*", { count: "exact", head: true }).eq("processing_run_id", run.id).eq("overall_status", "REJECTED")
+    ]);
+    return { runId: run.id, valid: valid.count ?? 0, review: review.count ?? 0, rejected: rejected.count ?? 0 };
+  }));
+  const countMap = new Map(counts.map((item) => [item.runId, item]));
+  const processorStats = processingMembers.filter((member) => member.availability === "Đang hoạt động").map((member) => {
+    const memberRuns = allRuns.filter((run) => (run.assigned_processor_code ?? "").toUpperCase() === member.code);
+    const valid = memberRuns.reduce((sum, run) => sum + (countMap.get(run.id)?.valid ?? 0), 0);
+    const review = memberRuns.reduce((sum, run) => sum + (countMap.get(run.id)?.review ?? 0), 0);
+    const rejected = memberRuns.reduce((sum, run) => sum + (countMap.get(run.id)?.rejected ?? 0), 0);
+    return {
+      code: member.code,
+      name: member.name,
+      assigned: memberRuns.length,
+      processing: memberRuns.filter((run) => run.status === "PROCESSING" || run.status === "RUNNING").length,
+      submitted: memberRuns.filter((run) => run.status === "READY_FOR_ANNOTATION" || run.status === "PROCESSED").length,
+      valid,
+      review,
+      rejected,
+      processed: valid + review + rejected
+    };
+  });
+
+  return Response.json({
+    success: true,
+    processors: processingMembers.filter((member) => member.availability === "Đang hoạt động"),
+    processorStats,
+    assignments: visibleRuns.map((run) => {
+      const batch = run.collection_batch_id ? batchMap.get(run.collection_batch_id) : null;
+      const projectBatch = batch?.project_batch_id ? projectBatchMap.get(batch.project_batch_id) : null;
+      const runCounts = countMap.get(run.id);
+      return {
+        id: run.run_code ?? run.id,
+        processingRunId: run.id,
+        runCode: run.run_code,
+        rawBatch: run.run_code ?? run.id,
+        collectionBatchId: run.collection_batch_id,
+        projectBatchId: batch?.project_batch_id ?? null,
+        projectBatchCode: projectBatch?.project_batch_code ?? batch?.project_batch_id ?? null,
+        projectBatchTitle: projectBatch?.batch_title ?? null,
+        projectBatchTarget: projectBatch?.target_count ?? null,
+        projectBatchStatus: projectBatch?.status ?? null,
+        projectBatchDeadline: projectBatch?.deadline ?? null,
+        handoffType: run.handoff_type,
+        runSequence: run.run_sequence,
+        rawSnapshotId: run.raw_snapshot_id,
+        assignee: run.assigned_processor_code ?? "",
+        collector: batch?.assignee_code ?? "",
+        input: run.input_count ?? 0,
+        valid: runCounts?.valid ?? 0,
+        review: runCounts?.review ?? 0,
+        rejected: runCounts?.rejected ?? 0,
+        status: run.status,
+        source: batch?.source_id ?? "--",
+        month: batch?.batch_month ?? "--",
+        category: batch?.project_category ?? "--",
+        target: batch?.target_count ?? 0
+      };
+    })
+  });
+}
+
