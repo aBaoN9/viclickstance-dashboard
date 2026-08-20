@@ -1244,7 +1244,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
       };
       current.childCount += 1;
       current.childTarget += batch.target;
-      current.collected += Math.min(batch.target, getCollectionBatchCollected(batch));
+      current.collected += getCollectionBatchCollected(batch);
       current.target = current.target || current.childTarget;
       map.set(key, current);
     });

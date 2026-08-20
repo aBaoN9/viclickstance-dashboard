@@ -1,5 +1,22 @@
-﻿import { requireApiProfile } from "@/lib/api-auth";
+import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+
+const PAGE_SIZE = 1000;
+
+async function fetchAllCollectionBatches(selectColumns: string) {
+  const rows: any[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabaseAdmin!
+      .from("collection_batches")
+      .select(selectColumns)
+      .order("created_at", { ascending: false })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) return { data: rows, error };
+    rows.push(...(data ?? []));
+    if (!data || data.length < PAGE_SIZE) break;
+  }
+  return { data: rows, error: null };
+}
 
 async function getActiveCollectors() {
   const { data: usersData, error: usersError } = await supabaseAdmin!.auth.admin.listUsers({ page: 1, perPage: 200 });
@@ -24,32 +41,33 @@ async function getActiveCollectors() {
 }
 
 async function getCollectionBatches() {
-  const withWorkflowColumns = await supabaseAdmin!
-    .from("collection_batches")
-    .select("crawl_batch_id, project_batch_id, source_id, batch_month, project_category, target_count, next_sequence, assignee_code, status, range_start, range_end")
-    .order("created_at", { ascending: false })
-    .limit(100);
+  const withWorkflowColumns = await fetchAllCollectionBatches("crawl_batch_id, project_batch_id, source_id, batch_month, project_category, target_count, next_sequence, assignee_code, status, range_start, range_end");
 
   if (!withWorkflowColumns.error) return withWorkflowColumns;
 
-  const fallback = await supabaseAdmin!
-    .from("collection_batches")
-    .select("crawl_batch_id, source_id, batch_month, project_category, target_count, next_sequence, assignee_code, status")
-    .order("created_at", { ascending: false })
-    .limit(100);
-  return fallback;
+  return fetchAllCollectionBatches("crawl_batch_id, source_id, batch_month, project_category, target_count, next_sequence, assignee_code, status");
 }
 
 async function getRawCountsByBatch(batchIds: string[]) {
   const counts = new Map<string, number>();
-  await Promise.all(batchIds.map(async (batchId) => {
-    const { count, error } = await supabaseAdmin!
-      .from("raw_articles")
-      .select("raw_id", { count: "exact", head: true })
-      .eq("crawl_batch_id", batchId);
-    if (error) throw new Error(error.message);
-    counts.set(batchId, count ?? 0);
-  }));
+  const uniqueBatchIds = [...new Set(batchIds.filter(Boolean))];
+  const chunkSize = 200;
+  for (let index = 0; index < uniqueBatchIds.length; index += chunkSize) {
+    const chunk = uniqueBatchIds.slice(index, index + chunkSize);
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const { data, error } = await supabaseAdmin!
+        .from("raw_articles")
+        .select("crawl_batch_id")
+        .in("crawl_batch_id", chunk)
+        .range(from, from + PAGE_SIZE - 1);
+      if (error) throw new Error(error.message);
+      for (const row of data ?? []) {
+        if (!row.crawl_batch_id) continue;
+        counts.set(row.crawl_batch_id, (counts.get(row.crawl_batch_id) ?? 0) + 1);
+      }
+      if (!data || data.length < PAGE_SIZE) break;
+    }
+  }
   return counts;
 }
 
@@ -104,6 +122,8 @@ export async function GET(request: Request) {
         projectBatchCode: projectBatch?.project_batch_code ?? null,
         projectBatchTitle: projectBatch?.batch_title ?? null,
         projectBatchTarget: projectBatch?.target_count ?? null,
+        projectBatchMonthStart: projectBatch?.month_start ?? null,
+        projectBatchMonthEnd: projectBatch?.month_end ?? null,
         projectBatchDeadline: projectBatch?.deadline ?? null,
         sourceId: batch.source_id,
         month: batch.batch_month,
