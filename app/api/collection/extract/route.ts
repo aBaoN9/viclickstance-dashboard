@@ -112,7 +112,14 @@ export async function POST(request: Request) {
   }
 
   if (detectedSource && body.batchSourceId && detectedSource.id !== body.batchSourceId) {
-    warnings.push("URL không thuộc source của lô đang chọn; hãy đổi lô hoặc đổi URL trước khi lưu chính thức.");
+    return Response.json({
+      success: false,
+      mode: "validation",
+      values: safeValues,
+      filledFields: [],
+      warnings: [`URL thuộc ${detectedSource.id} - ${detectedSource.name}, không thuộc ${body.batchSourceId}. Batch có thể đang dùng danh mục nguồn cũ; chưa tiếp tục trích xuất để tránh lưu sai source_id.`],
+      elapsedMs: Date.now() - startedAt
+    }, { status: 409 });
   }
 
   let mode = "safe-url-metadata";

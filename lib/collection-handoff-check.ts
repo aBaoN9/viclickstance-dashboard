@@ -1,5 +1,6 @@
 ﻿import { auditDrivePaths, isGoogleDriveConfigured } from "@/lib/google-drive";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
 export type CollectionHandoffIssue = {
   severity: "BLOCKER" | "WARNING";
@@ -71,7 +72,7 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
 
   const { data: batch, error: batchError } = await supabaseAdmin
     .from("collection_batches")
-    .select("crawl_batch_id, target_count, status")
+    .select("crawl_batch_id, source_id, project_category, target_count, status")
     .eq("crawl_batch_id", batchId)
     .maybeSingle();
   if (batchError) throw new Error(batchError.message);
@@ -89,6 +90,26 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
   const rawIdSet = new Set(rawIds);
   const issues: CollectionHandoffIssue[] = [];
   const target = Number(batch.target_count ?? 0);
+
+  const { data: configuredSource, error: configuredSourceError } = await supabaseAdmin
+    .from("official_sources")
+    .select("source_id, source_name, source_domain, is_active")
+    .eq("source_id", batch.source_id)
+    .maybeSingle();
+  if (configuredSourceError) throw new Error(configuredSourceError.message);
+  const expectedSource = officialSourceById(batch.source_id);
+  if (!configuredSource || configuredSource.is_active === false || !sourceMatchesGuide(batch.source_id, configuredSource.source_domain)) {
+    issues.push({
+      severity: "BLOCKER",
+      code: "SOURCE_GUIDE_MISMATCH",
+      message: expectedSource
+        ? `Supabase đang ghi ${batch.source_id} là ${configuredSource?.source_name ?? "không xác định"}, guide yêu cầu ${expectedSource.name}. Tạm khóa bàn giao để migration nguồn.`
+        : "source_id không thuộc danh mục guide."
+    });
+  }
+  if (!sourceCategoryAllowed(batch.source_id, batch.project_category)) {
+    issues.push({ severity: "BLOCKER", code: "SOURCE_CATEGORY_NOT_ALLOWED", message: "Cặp nguồn-category không nằm trong ma trận đã duyệt theo guide." });
+  }
 
   if (!rows.length) issues.push({ severity: "BLOCKER", code: "NO_RAW", message: "Batch chưa có raw nào." });
   if (target > 0 && rows.length < target) issues.push({ severity: "BLOCKER", code: "TARGET_NOT_MET", message: `Chưa đủ số lượng: ${rows.length}/${target} raw.` });

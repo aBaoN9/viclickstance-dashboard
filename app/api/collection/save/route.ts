@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isAppRole } from "@/lib/auth-roles";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isGoogleDriveConfigured, rawDriveBasePath, uploadCollectionRawToDrive } from "@/lib/google-drive";
+import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
 
 const collectionSaveRoles = new Set(["PROJECT_MANAGER", "STUDENT_LEADER", "COLLECTION_MEMBER"]);
@@ -140,12 +141,32 @@ export async function POST(request: Request) {
   try {
     const { data: existingBatch, error: existingBatchError } = await supabaseAdmin!
       .from("collection_batches")
-      .select("crawl_batch_id, status")
+      .select("crawl_batch_id, source_id, project_category, status")
       .eq("crawl_batch_id", selectedBatch.id)
       .maybeSingle();
     if (existingBatchError) throw existingBatchError;
     if (isCollectionLocked(existingBatch?.status)) {
       return Response.json({ success: false, message: "Batch này đã gửi sang Xử lý, không thể lưu thêm raw." }, { status: 409 });
+    }
+
+    const { data: configuredSource, error: configuredSourceError } = await supabaseAdmin!
+      .from("official_sources")
+      .select("source_id, source_name, source_domain, is_active")
+      .eq("source_id", selectedBatch.sourceId)
+      .maybeSingle();
+    if (configuredSourceError) throw configuredSourceError;
+    const expectedSource = officialSourceById(selectedBatch.sourceId);
+    if (!configuredSource || configuredSource.is_active === false || !sourceMatchesGuide(selectedBatch.sourceId, configuredSource.source_domain)) {
+      return Response.json({
+        success: false,
+        code: "SOURCE_GUIDE_MISMATCH",
+        message: expectedSource
+          ? `Batch tạm khóa vì ${selectedBatch.sourceId} trên Supabase đang là ${configuredSource?.source_name ?? "không xác định"}, trong guide phải là ${expectedSource.name}. Chờ quản lý hoàn tất migration nguồn.`
+          : "Batch tạm khóa vì source_id không thuộc danh mục guide."
+      }, { status: 409 });
+    }
+    if (!sourceCategoryAllowed(selectedBatch.sourceId, selectedBatch.category)) {
+      return Response.json({ success: false, code: "SOURCE_CATEGORY_NOT_ALLOWED", message: "Category này không nằm trong ma trận nguồn-category đã duyệt theo guide." }, { status: 409 });
     }
 
     const batchPayload = {

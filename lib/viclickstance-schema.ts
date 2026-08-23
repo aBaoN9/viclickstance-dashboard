@@ -69,17 +69,48 @@ export const VALID_SEED_EXAMPLE = {
 } as const;
 
 export const OFFICIAL_SOURCES = [
-  { id: "SRC01", name: "VnExpress", domain: "vnexpress.net", finalTarget: 1200, group: "Báo chính thống" },
-  { id: "SRC02", name: "Tuổi Trẻ Online", domain: "tuoitre.vn", finalTarget: 1100, group: "Báo chính thống" },
-  { id: "SRC03", name: "Thanh Niên", domain: "thanhnien.vn", finalTarget: 1000, group: "Báo chính thống" },
-  { id: "SRC04", name: "Dân Trí", domain: "dantri.com.vn", finalTarget: 950, group: "Báo tổng hợp" },
-  { id: "SRC05", name: "VietNamNet", domain: "vietnamnet.vn", finalTarget: 900, group: "Báo tổng hợp" },
-  { id: "SRC06", name: "Znews", domain: "znews.vn", finalTarget: 850, group: "Báo đời sống" },
-  { id: "SRC07", name: "Kênh14", domain: "kenh14.vn", finalTarget: 800, group: "Giải trí/đời sống" },
-  { id: "SRC08", name: "24h", domain: "24h.com.vn", finalTarget: 750, group: "Tổng hợp/giải trí" },
-  { id: "SRC09", name: "CafeF", domain: "cafef.vn", finalTarget: 750, group: "Kinh tế" },
-  { id: "SRC10", name: "Sức khỏe & Đời sống", domain: "suckhoedoisong.vn", finalTarget: 700, group: "Y tế" }
+  { id: "SRC01", name: "VnExpress", domain: "vnexpress.net", finalTarget: 800, group: "Báo chính thống" },
+  { id: "SRC02", name: "Tuổi Trẻ Online", domain: "tuoitre.vn", finalTarget: 800, group: "Báo chính thống" },
+  { id: "SRC03", name: "Thanh Niên", domain: "thanhnien.vn", finalTarget: 800, group: "Báo chính thống" },
+  { id: "SRC04", name: "Dân Trí", domain: "dantri.com.vn", finalTarget: 800, group: "Báo tổng hợp" },
+  { id: "SRC05", name: "VietNamNet", domain: "vietnamnet.vn", finalTarget: 800, group: "Báo tổng hợp" },
+  { id: "SRC06", name: "Znews", domain: "znews.vn", finalTarget: 800, group: "Báo đời sống" },
+  { id: "SRC07", name: "Soha", domain: "soha.vn", finalTarget: 800, group: "Báo tổng hợp/đời sống" },
+  { id: "SRC08", name: "24h", domain: "24h.com.vn", finalTarget: 800, group: "Tổng hợp/giải trí" },
+  { id: "SRC09", name: "Kenh14", domain: "kenh14.vn", finalTarget: 800, group: "Giải trí/đời sống" },
+  { id: "SRC10", name: "Nhân Dân", domain: "nhandan.vn", finalTarget: 800, group: "Báo chính thống" }
 ] as const;
+
+export type OfficialSourceId = typeof OFFICIAL_SOURCES[number]["id"];
+
+const ALL_PROJECT_CATEGORY_CODES = ["NEWS_SOCIETY", "WORLD", "BUSINESS", "LAW", "EDUCATION", "HEALTH", "TECH_SCIENCE", "SPORTS", "ENTERTAINMENT", "LIFESTYLE"] as const;
+
+export const SOURCE_CATEGORY_MATRIX: Record<OfficialSourceId, readonly string[]> = {
+  SRC01: ALL_PROJECT_CATEGORY_CODES,
+  SRC02: ALL_PROJECT_CATEGORY_CODES,
+  SRC03: ALL_PROJECT_CATEGORY_CODES,
+  SRC04: ALL_PROJECT_CATEGORY_CODES,
+  SRC05: ALL_PROJECT_CATEGORY_CODES,
+  SRC06: ALL_PROJECT_CATEGORY_CODES,
+  SRC07: ALL_PROJECT_CATEGORY_CODES,
+  SRC08: ALL_PROJECT_CATEGORY_CODES,
+  SRC09: ALL_PROJECT_CATEGORY_CODES,
+  SRC10: ALL_PROJECT_CATEGORY_CODES
+};
+
+export function officialSourceById(sourceId: string) {
+  return OFFICIAL_SOURCES.find((source) => source.id === sourceId);
+}
+
+export function sourceMatchesGuide(sourceId: string, sourceDomain: string) {
+  const expected = officialSourceById(sourceId);
+  return Boolean(expected && expected.domain.toLowerCase() === sourceDomain.trim().toLowerCase());
+}
+
+export function sourceCategoryAllowed(sourceId: string, categoryCode: string) {
+  const allowed = SOURCE_CATEGORY_MATRIX[sourceId as OfficialSourceId];
+  return Boolean(allowed?.includes(categoryCode));
+}
 
 export const OFFICIAL_CATEGORIES = [
   { code: "NEWS_SOCIETY", name: "Thời sự", note: "Chính trị trong nước, xã hội, giao thông, dân sinh" },

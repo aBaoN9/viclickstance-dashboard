@@ -30,6 +30,10 @@ type CollectionSource = {
   domain: string;
   finalTarget: number;
   isActive?: boolean;
+  isGuideAligned?: boolean;
+  expectedName?: string | null;
+  expectedDomain?: string | null;
+  allowedCategories?: string[];
 };
 
 type CollectionCategory = {
@@ -1207,10 +1211,8 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     }
   };
 
-  const activeSources = useMemo(() => {
-    const sources = collectionConfig?.sources.filter((source) => source.isActive !== false) ?? [];
-    return sources.length ? sources : fallbackSources;
-  }, [collectionConfig, fallbackSources]);
+  const allSources = useMemo(() => collectionConfig?.sources?.length ? collectionConfig.sources : fallbackSources.map((source) => ({ ...source, isGuideAligned: true, expectedName: source.name, expectedDomain: source.domain })), [collectionConfig, fallbackSources]);
+  const activeSources = useMemo(() => allSources.filter((source) => source.isActive !== false && source.isGuideAligned !== false), [allSources]);
   const activeCategories = useMemo(() => {
     const categories = collectionConfig?.categories.filter((category) => category.isActive !== false) ?? [];
     return categories.length ? categories : fallbackCategories;
@@ -1295,7 +1297,8 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   const selectedBatchViewingSaved = isCollectionMemberView && startedBatchId === selectedBatch.id && selectedBatchSent;
   const selectedBatchStarted = !isCollectionMemberView || (startedBatchId === selectedBatch.id && !selectedBatchSent);
   const selectedBatchCanBrowse = selectedBatchStarted || selectedBatchViewingSaved;
-  const batchSource = activeSources.find((source) => source.id === selectedBatch.sourceId);
+  const batchSource = allSources.find((source) => source.id === selectedBatch.sourceId);
+  const selectedBatchGuideBlocked = batchSource?.isActive === false || batchSource?.isGuideAligned === false;
   const batchCategory = activeCategories.find((category) => category.code === selectedBatch.category);
   const batchDraftSource = activeSources.find((source) => source.id === batchDraft.sourceId);
   const batchDraftCategory = activeCategories.find((category) => category.code === batchDraft.category);
@@ -1313,6 +1316,14 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   const selectedBatchHandoffCheck = handoffChecks[selectedBatch.id] ?? null;
   const rawIdPreview = formatCollectionRawId(selectedBatch.sourceId, selectedBatch.month, nextSequence);
   const savedRecordByRawId = useMemo(() => new Map(savedRecords.map((record) => [String(record.raw.raw_id), record])), [savedRecords]);
+  const savedRecordBySequence = useMemo(() => {
+    const recordsBySequence = new Map<number, SavedCollectionRecord>();
+    savedRecords.forEach((record) => {
+      const sequence = parseCollectionRawSequence(record.raw.raw_id);
+      if (sequence !== null) recordsBySequence.set(sequence, record);
+    });
+    return recordsBySequence;
+  }, [savedRecords]);
   const handoffIssuesByRawId = useMemo(() => {
     const issueMap = new Map<string, CollectionHandoffIssue[]>();
     (selectedBatchHandoffCheck?.issues ?? []).forEach((issue) => {
@@ -1323,12 +1334,12 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   }, [selectedBatchHandoffCheck]);
   const collectionRawSlots = useMemo(() => Array.from({ length: Math.max(0, selectedBatch.target) }, (_, index) => {
     const sequence = selectedBatchStart + index;
-    const rawId = formatCollectionRawId(selectedBatch.sourceId, selectedBatch.month, sequence);
-    const record = savedRecordByRawId.get(rawId) ?? null;
+    const record = savedRecordBySequence.get(sequence) ?? null;
+    const rawId = record?.raw.raw_id ?? formatCollectionRawId(selectedBatch.sourceId, selectedBatch.month, sequence);
     const issues = handoffIssuesByRawId.get(rawId) ?? [];
     const blocking = issues.some((issue) => issue.severity === "BLOCKER");
     return { sequence, rawId, record, issues, status: record ? blocking ? "ERROR" : selectedBatchHandoffCheck ? "PASS" : "SAVED" : "EMPTY" };
-  }), [handoffIssuesByRawId, savedRecordByRawId, selectedBatch.month, selectedBatch.sourceId, selectedBatch.target, selectedBatchStart, selectedBatchHandoffCheck]);
+  }), [handoffIssuesByRawId, savedRecordBySequence, selectedBatch.month, selectedBatch.sourceId, selectedBatch.target, selectedBatchStart, selectedBatchHandoffCheck]);
   const firstEmptyCollectionSlot = collectionRawSlots.find((slot) => !slot.record);
   const activeCollectionSlot = activeCollectionSlotSequence ? collectionRawSlots.find((slot) => slot.sequence === activeCollectionSlotSequence) ?? null : null;
   const nextEmptyCollectionSlot = collectionRawSlots.find((slot) => !slot.record && slot.sequence > (activeCollectionSlotSequence ?? 0)) ?? firstEmptyCollectionSlot;
@@ -1483,6 +1494,11 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
 
   const handleStartCollectionBatch = (batchId: string) => {
     const nextBatch = baseScopedBatches.find((batch) => batch.id === batchId);
+    const nextSource = allSources.find((source) => source.id === nextBatch?.sourceId);
+    if (nextSource?.isActive === false || nextSource?.isGuideAligned === false) {
+      setSaveMessage(`${batchId} đang tạm khóa: Supabase ghi ${nextSource?.name ?? "nguồn không xác định"}, guide yêu cầu ${nextSource?.expectedName ?? nextBatch?.sourceId ?? "nguồn khác"}. Quản lý đang xử lý migration nguồn.`);
+      return;
+    }
     if (isCollectionBatchSent(nextBatch?.status)) {
       setSaveMessage(`${batchId} đã gửi sang Xử lý, không mở thu thập tiếp.`);
       return;
@@ -2147,12 +2163,12 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   };
 
   const handleOpenCollectionRawSlot = (sequence: number) => {
-    const rawId = formatCollectionRawId(selectedBatch.sourceId, selectedBatch.month, sequence);
-    const existingRecord = savedRecordByRawId.get(rawId);
+    const existingRecord = savedRecordBySequence.get(sequence);
     if (existingRecord) {
       setSelectedSavedRecord(existingRecord);
       return;
     }
+    const rawId = formatCollectionRawId(selectedBatch.sourceId, selectedBatch.month, sequence);
     const nextSequences = { ...batchSequences, [selectedBatch.id]: sequence };
     setBatchSequences(nextSequences);
     window.localStorage.setItem("viclickstance_collection_batch_sequences", JSON.stringify(nextSequences));
@@ -2316,12 +2332,14 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
                     const progress = batch.target > 0 ? Math.min(100, Math.round((collected / batch.target) * 100)) : 0;
                     const canSubmit = batch.target > 0 && collected >= batch.target;
                     const isSent = isCollectionBatchSent(batch.status);
+                    const sourceConfig = allSources.find((source) => source.id === batch.sourceId);
+                    const guideBlocked = sourceConfig?.isActive === false || sourceConfig?.isGuideAligned === false;
                     return <div key={batch.id} className={cn("rounded-xl p-3 text-xs ring-1", isSent ? "bg-emerald-50 ring-emerald-100" : "bg-slate-50 ring-transparent")}>
                       <div className="flex items-center justify-between gap-2"><b className="truncate text-slate-950">{batch.id}</b><Badge className={isSent ? "bg-emerald-600 text-white" : "bg-white text-slate-700"}>{isSent ? "Đã gửi" : batch.assignee}</Badge></div>
                       <p className="mt-1 text-slate-500">{batch.sourceId} {"·"} {batch.month} {"·"} {batch.category} {"·"} STT {batch.rangeStart ?? 1}{"→"}{batch.rangeEnd ?? batch.target}</p>
                       <div className="mt-2 flex justify-between font-bold text-slate-500"><span>{collected}/{batch.target}</span><span>{collectionBatchStatusLabel(batch.status)}</span></div>
                       <Progress value={progress} className="mt-2 h-1.5" indicatorClassName={isSent ? "bg-emerald-500" : "bg-sky-500"} />
-                      {isSent ? <div className="mt-3 grid gap-2 rounded-xl bg-white/80 p-2 text-[0.68rem] font-bold text-emerald-700 ring-1 ring-emerald-100"><span>{"Batch này đã gửi sang nhóm Xử lý, không mở thu thập tiếp."}</span><Button onClick={() => handleViewSentCollectionBatch(batch.id)} className="h-8 w-fit bg-white px-3 text-xs text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50">{"Xem raw đã lưu"}</Button></div> : <div className="mt-3 grid gap-2 sm:grid-cols-3"><Button onClick={() => handleStartCollectionBatch(batch.id)} className="h-9 w-full text-xs">{"Làm batch này"}</Button><Button onClick={() => runHandoffCheck(batch.id)} disabled={checkingHandoffBatchId === batch.id || !canSubmit} className="h-9 w-full bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 text-xs">{checkingHandoffBatchId === batch.id ? "Đang kiểm..." : "Kiểm tra"}</Button><Button onClick={() => handleSubmitCollectionBatch(batch.id)} disabled={isSubmittingBatch || !canSubmit || !handoffChecks[batch.id]?.canHandoff} className="h-9 w-full bg-white text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50 text-xs">{canSubmit ? "Gửi xử lý" : "Chưa đủ raw"}</Button></div>}
+                      {isSent ? <div className="mt-3 grid gap-2 rounded-xl bg-white/80 p-2 text-[0.68rem] font-bold text-emerald-700 ring-1 ring-emerald-100"><span>{"Batch này đã gửi sang nhóm Xử lý, không mở thu thập tiếp."}</span><Button onClick={() => handleViewSentCollectionBatch(batch.id)} className="h-8 w-fit bg-white px-3 text-xs text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50">{"Xem raw đã lưu"}</Button></div> : guideBlocked ? <div className="mt-3 rounded-xl bg-amber-50 p-3 text-[0.72rem] font-bold text-amber-800 ring-1 ring-amber-200"><span className="block">Tạm khóa nguồn để sửa đúng guide.</span><span className="mt-1 block font-semibold">Supabase: {sourceConfig?.name ?? batch.sourceId} · Guide: {sourceConfig?.expectedName ?? batch.sourceId}. Dữ liệu cũ vẫn được giữ nguyên.</span></div> : <div className="mt-3 grid gap-2 sm:grid-cols-3"><Button onClick={() => handleStartCollectionBatch(batch.id)} className="h-9 w-full text-xs">{"Làm batch này"}</Button><Button onClick={() => runHandoffCheck(batch.id)} disabled={checkingHandoffBatchId === batch.id || !canSubmit} className="h-9 w-full bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 text-xs">{checkingHandoffBatchId === batch.id ? "Đang kiểm..." : "Kiểm tra"}</Button><Button onClick={() => handleSubmitCollectionBatch(batch.id)} disabled={isSubmittingBatch || !canSubmit || !handoffChecks[batch.id]?.canHandoff} className="h-9 w-full bg-white text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50 text-xs">{canSubmit ? "Gửi xử lý" : "Chưa đủ raw"}</Button></div>}
                       {!isSent && handoffChecks[batch.id] ? <div className="mt-3">{renderCollectionHandoffCheckCard(batch.id, handoffChecks[batch.id], true)}</div> : !isSent && handoffErrors[batch.id] ? <div className="mt-3 rounded-xl bg-rose-50 p-2 text-[0.68rem] font-bold text-rose-700 ring-1 ring-rose-100">{handoffErrors[batch.id]}</div> : null}
                     </div>;
                   })}</div>
@@ -2358,7 +2376,8 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
             {!isCollectionManagerView && selectedBatchCanBrowse && collectionView === "info" ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100">
               <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-wide text-sky-600">{"Thông tin cố định"}</p><p className="mt-1 text-xs font-semibold text-slate-500">{"Các giá trị này khóa theo batch, không xóa khi xóa form."}</p></div><Badge className="bg-emerald-50 text-emerald-700">Supabase</Badge></div>
               <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5"><CollectionMetric label="source_id" value={batchSource ? `${selectedBatch.sourceId} · ${batchSource.name}` : selectedBatch.sourceId} note={batchSource?.domain ?? "SRC01–SRC10"} /><CollectionMetric label="month" value={selectedBatch.month} note={"Tháng xuất bản"} /><CollectionMetric label="category" value={selectedBatch.category} note={batchCategory?.name ?? "Category chuẩn"} /><CollectionMetric label="target" value={`${selectedBatch.target} bài`} note={`STT ${selectedBatch.rangeStart ?? 1}–${selectedBatch.rangeEnd ?? selectedBatch.target}`} /><CollectionMetric label="collector_id" value={selectedBatch.assignee} note={selectedBatch.id} /></div>
-              <div className="grid gap-2 rounded-xl bg-slate-50 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-500"><span>{"Đã lưu"} {selectedBatchCollected}/{selectedBatch.target}</span><span>{selectedBatchSent ? "Đã gửi xử lý" : <> {"Còn"} {selectedBatchRemaining} {"bài"}</>}</span></div><Progress value={selectedBatchProgress} className="h-2" indicatorClassName={selectedBatchSent ? "bg-emerald-500" : selectedBatchProgress >= 100 ? "bg-emerald-500" : "bg-sky-500"} /></div>{selectedBatchSent ? <Badge className="bg-emerald-600 px-4 py-2 text-white">{"Đã gửi sang xử lý"}</Badge> : <Button onClick={handleBeginCollection} className="h-9 px-4 text-xs">{"Bắt đầu thu thập"}</Button>}</div>
+              {selectedBatchGuideBlocked ? <div className="rounded-xl bg-amber-50 p-3 text-xs font-bold text-amber-800 ring-1 ring-amber-200"><span className="block">Batch đang tạm khóa để sửa danh mục nguồn theo guide.</span><span className="mt-1 block font-semibold">Supabase đang ghi {batchSource?.name ?? selectedBatch.sourceId} ({batchSource?.domain ?? "--"}); guide yêu cầu {batchSource?.expectedName ?? selectedBatch.sourceId} ({batchSource?.expectedDomain ?? "--"}). Không xóa dữ liệu đã lưu.</span></div> : batchSource ? <div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`https://${batchSource.domain}`, "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"><ExternalLink className="mr-1 h-3.5 w-3.5" />Mở nguồn</Button><Button onClick={() => window.open(sourceArticleSearchUrl(batchSource.domain, selectedBatch.month, batchCategory?.name ?? selectedBatch.category), "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50"><Globe2 className="mr-1 h-3.5 w-3.5" />Tìm bài đúng tháng/category</Button></div> : null}
+              <div className="grid gap-2 rounded-xl bg-slate-50 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-500"><span>{"Đã lưu"} {selectedBatchCollected}/{selectedBatch.target}</span><span>{selectedBatchSent ? "Đã gửi xử lý" : <> {"Còn"} {selectedBatchRemaining} {"bài"}</>}</span></div><Progress value={selectedBatchProgress} className="h-2" indicatorClassName={selectedBatchSent ? "bg-emerald-500" : selectedBatchProgress >= 100 ? "bg-emerald-500" : "bg-sky-500"} /></div>{selectedBatchSent ? <Badge className="bg-emerald-600 px-4 py-2 text-white">{"Đã gửi sang xử lý"}</Badge> : <Button onClick={handleBeginCollection} disabled={selectedBatchGuideBlocked} className="h-9 px-4 text-xs">{selectedBatchGuideBlocked ? "Batch đang tạm khóa" : "Bắt đầu thu thập"}</Button>}</div>
             </div> : null}
 
             {!isCollectionManagerView && selectedBatchStarted && collectionView === "collect" ? <div className="grid gap-4">
@@ -3227,8 +3246,21 @@ function normalizeArticleUrl(value: string) {
   }
 }
 
+function sourceArticleSearchUrl(domain: string, month: string, categoryLabel: string) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  const nextMonth = new Date(Date.UTC(year, monthNumber, 1));
+  const before = `${nextMonth.getUTCFullYear()}-${String(nextMonth.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  const query = `site:${domain} after:${month}-01 before:${before} ${categoryLabel}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+}
+
 function formatCollectionRawId(sourceId: string, month: string, sequence: number) {
   return "VCS_" + sourceId + "_" + month.replace("-", "") + "_" + String(sequence).padStart(5, "0");
+}
+
+function parseCollectionRawSequence(rawId: string) {
+  const match = String(rawId).match(/_(\d{5})$/);
+  return match ? Number(match[1]) : null;
 }
 
 function formatCollectionBatchPreview(sourceId: string, month: string, category: string) {

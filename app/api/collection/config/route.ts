@@ -1,4 +1,5 @@
 import { requireApiProfile } from "@/lib/api-auth";
+import { officialSourceById, SOURCE_CATEGORY_MATRIX, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 const PAGE_SIZE = 1000;
@@ -100,13 +101,20 @@ export async function GET(request: Request) {
 
     return Response.json({
       success: true,
-      sources: (sourcesResult.data ?? []).map((source) => ({
-        id: source.source_id,
-        name: source.source_name,
-        domain: source.source_domain,
-        finalTarget: source.final_target ?? 0,
-        isActive: source.is_active ?? true
-      })),
+      sources: (sourcesResult.data ?? []).map((source) => {
+        const expected = officialSourceById(source.source_id);
+        return {
+          id: source.source_id,
+          name: source.source_name,
+          domain: source.source_domain,
+          finalTarget: source.final_target ?? 0,
+          isActive: source.is_active ?? true,
+          isGuideAligned: sourceMatchesGuide(source.source_id, source.source_domain),
+          expectedName: expected?.name ?? null,
+          expectedDomain: expected?.domain ?? null,
+          allowedCategories: expected ? [...SOURCE_CATEGORY_MATRIX[expected.id]] : []
+        };
+      }),
       categories: (categoriesResult.data ?? []).map((category) => ({
         code: category.project_category,
         name: category.category_name,
