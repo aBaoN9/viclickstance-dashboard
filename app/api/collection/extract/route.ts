@@ -8,6 +8,27 @@ const DEEPSEEK_PRIMARY_TIMEOUT_MS = 32000;
 const DEEPSEEK_RETRY_TIMEOUT_MS = 14000;
 const DEEPSEEK_REPAIR_TIMEOUT_MS = 8000;
 
+const contentFieldKeys = [
+  "headlineRaw",
+  "leadRaw",
+  "bodyExcerptRaw",
+  "bodyWordCount",
+  "categoryRaw",
+  "subcategoryRaw",
+  "publishDatetimeRaw",
+  "publishDatetimeIso",
+  "updatedDatetimeIso",
+  "authorRaw",
+  "articleType",
+  "thumbnailUrl",
+  "imageUrl",
+  "imageAlt",
+  "imageCaption",
+  "imageCredit",
+  "paywallFlag",
+  "sponsoredFlag"
+] as const;
+
 type ExtractRequest = {
   url?: string;
   batchSourceId?: string;
@@ -98,6 +119,7 @@ export async function POST(request: Request) {
   let model = "";
   const deepSeekKey = process.env.DEEPSEEK_API_KEY;
   let deepSeekAttempted = false;
+  let deepSeekError = "";
 
   if (deepSeekKey) {
     deepSeekAttempted = true;
@@ -146,15 +168,43 @@ export async function POST(request: Request) {
         elapsedMs: String(snapshot.elapsedMs)
       }));
     } catch (error) {
-      warnings.push(error instanceof Error ? `Chưa trích xuất được bằng DeepSeek: ${error.message}.` : "Chưa trích xuất được bằng DeepSeek.");
+      deepSeekError = error instanceof Error ? error.message : "Lỗi không xác định";
+      warnings.push(`Chưa trích xuất được bằng DeepSeek: ${deepSeekError}.`);
     }
   } else {
     warnings.push("Chưa cấu hình DEEPSEEK_API_KEY nên chưa bật được Trích xuất AI.");
   }
 
   if (mode !== "deepseek-ai") warnings.push("DeepSeek chưa trả đủ dữ liệu; có thể thử lại hoặc nhập tay các field còn thiếu.");
-  const deepSeekFilledFields = Object.entries(safeValues).filter(([, value]) => value !== "" && value !== undefined).map(([field]) => field);
-  return Response.json({ success: true, mode, model, values: safeValues, filledFields: deepSeekFilledFields, warnings, elapsedMs: Date.now() - startedAt });
+  const filledFields = Object.entries(safeValues).filter(([, value]) => value !== "" && value !== undefined).map(([field]) => field);
+  const contentFilledFields = contentFieldKeys.filter((field) => Boolean(safeValues[field]));
+  const technicalFilledFields = filledFields.filter((field) => !contentFieldKeys.includes(field as (typeof contentFieldKeys)[number]));
+  const aiSuccess = mode === "deepseek-ai" && contentFilledFields.length > 0;
+  const elapsedMs = Date.now() - startedAt;
+
+  console.info("[collection-extract]", JSON.stringify({
+    mode,
+    aiSuccess,
+    deepSeekAttempted,
+    sourceId: detectedSource?.id ?? "UNKNOWN",
+    contentFilledCount: contentFilledFields.length,
+    technicalFilledCount: technicalFilledFields.length,
+    elapsedMs,
+    error: deepSeekError || undefined
+  }));
+
+  return Response.json({
+    success: true,
+    aiSuccess,
+    mode,
+    model,
+    values: safeValues,
+    filledFields,
+    contentFilledFields,
+    technicalFilledFields,
+    warnings,
+    elapsedMs
+  });
 
 }
 async function extractWithDeepSeek(input: { apiKey: string; url: string; finalUrl: string; requestedProjectCategory: string; detectedSource: string; metadata: ExtractValues; articleText: string; startedAt: number }) {

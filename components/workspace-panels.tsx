@@ -306,7 +306,9 @@ type CollectionField = {
 
 type ExtractionNotice = {
   mode: string;
+  aiSuccess: boolean;
   filledFields: string[];
+  technicalFilledFields: string[];
   warnings: string[];
   elapsedMs: number;
 };
@@ -1751,7 +1753,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     setSaveMessage("");
     setDraftMessage("");
     if (!nextUrl) {
-      setExtractNotice({ mode: "validation", filledFields: [], warnings: ["URL bài viết chưa hợp lệ nên chưa thể trích xuất."], elapsedMs: 0 });
+      setExtractNotice({ mode: "validation", aiSuccess: false, filledFields: [], technicalFilledFields: [], warnings: ["URL bài viết chưa hợp lệ nên chưa thể trích xuất."], elapsedMs: 0 });
       setCollectionWizardStep("article");
         handleCollectionViewChange("collect", { keepActiveSlot: true });
       setExtractDialogOpen(true);
@@ -1769,10 +1771,12 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
         body: JSON.stringify({ url: nextUrl, batchSourceId: selectedBatch.sourceId, projectCategory: manualFields.projectCategory || selectedBatch.category, collectorId: manualFields.collectorId || selectedBatch.assignee, crawlerVersion: manualFields.crawlerVersion })
       });
       const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload?.success === false) throw new Error(payload?.warnings?.[0] || "Không đọc được phản hồi trích xuất.");
       const mappedValues = omitCollectionFixedValues(toCollectionManualValues(payload?.values ?? {}));
       const selectedBatchSource = activeSources.find((source) => source.id === selectedBatch.sourceId);
       const nowIso = new Date().toISOString();
-      const nextAutoFilledFields = getFilledManualFieldKeys(mappedValues, Object.keys(mappedValues));
+      const contentFilledFields = Array.isArray(payload?.contentFilledFields) ? payload.contentFilledFields : [];
+      const nextAutoFilledFields = getFilledManualFieldKeys(mappedValues, contentFilledFields);
       setManualFields((current) => ({
         ...current,
         ...mappedValues,
@@ -1794,7 +1798,9 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
       setAutoFilledFields(nextAutoFilledFields);
       setExtractNotice({
         mode: payload?.mode ?? (response.ok ? "safe-url-metadata" : "validation"),
+        aiSuccess: Boolean(payload?.aiSuccess),
         filledFields: nextAutoFilledFields,
+        technicalFilledFields: Array.isArray(payload?.technicalFilledFields) ? payload.technicalFilledFields : [],
         warnings: Array.isArray(payload?.warnings) ? payload.warnings : response.ok ? [] : ["Không đọc được phản hồi trích xuất."],
         elapsedMs: Number(payload?.elapsedMs ?? 0)
       });
@@ -1803,7 +1809,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
       setExtractDialogOpen(true);
     } catch (error) {
       const message = error instanceof DOMException && error.name === "AbortError" ? "Trích xuất AI quá lâu nên hệ thống đã tự dừng. Có thể nhập tay hoặc thử lại sau." : error instanceof Error ? error.message : "Không gọi được bộ trích xuất AI.";
-      setExtractNotice({ mode: "network-error", filledFields: [], warnings: [message], elapsedMs: 0 });
+      setExtractNotice({ mode: "network-error", aiSuccess: false, filledFields: [], technicalFilledFields: [], warnings: [message], elapsedMs: 0 });
       setExtractDialogOpen(true);
     } finally {
       window.clearTimeout(extractTimeout);
@@ -2283,7 +2289,12 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
                 {shouldShowProjectBatchList ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100">
                   <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-black uppercase tracking-wide text-sky-600">Batch chính được giao</p><p className="mt-1 text-sm font-semibold text-slate-500">Chọn batch chính để xem các batch con đã được hệ thống chia.</p></div><Badge className="bg-sky-50 text-sky-700">{projectBatchOptions.length} batch chính</Badge></div>
                   <div className="grid gap-2">
-                    {projectBatchOptions.map((batch) => { const progress = batch.childTarget > 0 ? Math.min(100, Math.round((batch.collected / batch.childTarget) * 100)) : 0; return <button key={batch.id} onClick={() => handleSelectProjectBatch(batch.id)} className="w-full rounded-2xl bg-slate-50 p-4 text-left ring-1 ring-slate-100 transition hover:bg-sky-50 hover:ring-sky-200"><div className="flex items-start justify-between gap-2"><div><b className="block text-sm text-slate-950">{batch.code}</b><span className="mt-1 block text-xs font-semibold text-slate-500">{batch.monthStart} {"→"} {batch.monthEnd} {"·"} deadline {batch.deadline}</span></div><Badge className="bg-white text-slate-700">{batch.childCount} batch con</Badge></div><div className="mt-3 flex justify-between text-xs font-bold text-slate-500"><span>{batch.collected}/{batch.childTarget || batch.target} bài</span><span>{progress}%</span></div><Progress value={progress} className="mt-2 h-1.5" indicatorClassName="bg-sky-500" /></button>; })}
+                    {projectBatchOptions.map((batch) => {
+                      const batchTarget = batch.childTarget || batch.target;
+                      const progress = batchTarget > 0 ? Math.min(100, Math.round((batch.collected / batchTarget) * 100)) : 0;
+                      const deadlineStatus = getBatchDeadlineStatus(batch.deadline, batchTarget > 0 && batch.collected >= batchTarget);
+                      return <button key={batch.id} onClick={() => handleSelectProjectBatch(batch.id)} className="w-full rounded-2xl bg-slate-50 p-4 text-left ring-1 ring-slate-100 transition hover:bg-sky-50 hover:ring-sky-200"><div className="flex items-start justify-between gap-2"><div><b className="block text-sm text-slate-950">{batch.code}</b><span className="mt-1 block text-xs font-semibold text-slate-500">{batch.monthStart} {"→"} {batch.monthEnd} {"·"} deadline {batch.deadline}</span></div><div className="flex flex-wrap justify-end gap-2">{deadlineStatus ? <Badge className={deadlineStatus.className}>{deadlineStatus.label}</Badge> : null}<Badge className="bg-white text-slate-700">{batch.childCount} batch con</Badge></div></div><div className="mt-3 flex justify-between text-xs font-bold text-slate-500"><span>{batch.collected}/{batchTarget} bài</span><span>{progress}%</span></div><Progress value={progress} className="mt-2 h-1.5" indicatorClassName="bg-sky-500" /></button>;
+                    })}
                     {!projectBatchOptions.length ? <div className="rounded-2xl bg-slate-50 p-5 text-center text-sm font-semibold text-slate-500 md:col-span-2">Chưa có batch chính được giao.</div> : null}
                   </div>
                 </div> : null}
@@ -2324,7 +2335,12 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
 
                 {isCollectionManagerView && collectionManagerView === "main" ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100">
                   <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-black uppercase tracking-wide text-sky-600">{"Batch chính"}</p><p className="mt-1 text-sm font-semibold text-slate-500">{"Chọn một batch chính để xem riêng các batch con."}</p></div><Badge className="bg-sky-50 text-sky-700">{projectBatchOptions.length} {"batch chính"}</Badge></div>
-                  <div className="grid gap-2 md:grid-cols-2">{projectBatchOptions.map((batch) => { const progress = batch.childTarget > 0 ? Math.min(100, Math.round((batch.collected / batch.childTarget) * 100)) : 0; return <button key={batch.id} onClick={() => { setManagerFocusedProjectBatchId(batch.id); setCollectionManagerView("children"); }} className={cn("rounded-2xl p-3 text-left ring-1 transition", managerFocusedProjectBatchId === batch.id ? "bg-sky-50 ring-sky-200" : "bg-slate-50 ring-slate-100 hover:bg-sky-50 hover:ring-sky-200")}><div className="flex items-start justify-between gap-2"><div><b className="block text-sm text-slate-950">{batch.code}</b><span className="mt-1 block text-xs font-semibold text-slate-500">{batch.monthStart} {"→"} {batch.monthEnd} {"·"} deadline {batch.deadline}</span></div><Badge className="bg-white text-slate-700">{batch.childCount} batch con</Badge></div><div className="mt-3 flex justify-between text-xs font-bold text-slate-500"><span>{batch.collected}/{batch.childTarget || batch.target} {"bài"}</span><span>{progress}%</span></div><Progress value={progress} className="mt-2 h-1.5" indicatorClassName="bg-sky-500" /></button>; })}{!projectBatchOptions.length ? <div className="rounded-2xl bg-slate-50 p-5 text-center text-sm font-semibold text-slate-500 md:col-span-2">{"Chưa có batch chính."}</div> : null}</div>
+                  <div className="grid gap-2 md:grid-cols-2">{projectBatchOptions.map((batch) => {
+                    const batchTarget = batch.childTarget || batch.target;
+                    const progress = batchTarget > 0 ? Math.min(100, Math.round((batch.collected / batchTarget) * 100)) : 0;
+                    const deadlineStatus = getBatchDeadlineStatus(batch.deadline, batchTarget > 0 && batch.collected >= batchTarget);
+                    return <button key={batch.id} onClick={() => { setManagerFocusedProjectBatchId(batch.id); setCollectionManagerView("children"); }} className={cn("rounded-2xl p-3 text-left ring-1 transition", managerFocusedProjectBatchId === batch.id ? "bg-sky-50 ring-sky-200" : "bg-slate-50 ring-slate-100 hover:bg-sky-50 hover:ring-sky-200")}><div className="flex items-start justify-between gap-2"><div><b className="block text-sm text-slate-950">{batch.code}</b><span className="mt-1 block text-xs font-semibold text-slate-500">{batch.monthStart} {"→"} {batch.monthEnd} {"·"} deadline {batch.deadline}</span></div><div className="flex flex-wrap justify-end gap-2">{deadlineStatus ? <Badge className={deadlineStatus.className}>{deadlineStatus.label}</Badge> : null}<Badge className="bg-white text-slate-700">{batch.childCount} batch con</Badge></div></div><div className="mt-3 flex justify-between text-xs font-bold text-slate-500"><span>{batch.collected}/{batchTarget} {"bài"}</span><span>{progress}%</span></div><Progress value={progress} className="mt-2 h-1.5" indicatorClassName="bg-sky-500" /></button>;
+                  })}{!projectBatchOptions.length ? <div className="rounded-2xl bg-slate-50 p-5 text-center text-sm font-semibold text-slate-500 md:col-span-2">{"Chưa có batch chính."}</div> : null}</div>
                 </div> : null}
 
                 {isCollectionManagerView && collectionManagerView === "children" && hasScopedBatch ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100">
@@ -3152,7 +3168,8 @@ function AiExtractionStatus({ seconds }: { seconds: number }) {
 }
 function ExtractionNoticeCard({ notice, groups }: { notice: ExtractionNotice; groups: Record<string, string[]> }) {
   const total = Object.values(groups).reduce((sum, fields) => sum + fields.length, 0);
-  return <Card className="border-emerald-100 bg-emerald-50/70 p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-black text-emerald-800">Đã tự điền {total} trường</h3><p className="mt-1 text-xs font-semibold text-emerald-700">Nguồn: {notice.mode} · {notice.elapsedMs} ms. Đây chỉ là điền hộ, bạn vẫn sửa hoặc xóa từng ô được.</p></div><Badge className="bg-white text-emerald-700">Autofill</Badge></div><div className="mt-3 grid gap-2 md:grid-cols-3">{Object.entries(groups).map(([file, fields]) => <div key={file} className="rounded-xl bg-white/80 p-3"><b className="text-xs text-slate-900">{file}</b><p className="mt-1 text-[0.7rem] font-semibold leading-5 text-slate-500">{fields.length ? fields.join(", ") : "Chưa điền"}</p></div>)}</div>{notice.warnings.length ? <div className="mt-3 grid gap-2">{notice.warnings.map((warning) => <p key={warning} className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">{warning}</p>)}</div> : null}</Card>;
+  const succeeded = notice.aiSuccess && total > 0;
+  return <Card className={cn("p-4", succeeded ? "border-emerald-100 bg-emerald-50/70" : "border-amber-200 bg-amber-50/80")}><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className={cn("text-sm font-black", succeeded ? "text-emerald-800" : "text-amber-900")}>{succeeded ? `AI đã điền ${total} trường nội dung` : "AI chưa điền được nội dung bài"}</h3><p className={cn("mt-1 text-xs font-semibold", succeeded ? "text-emerald-700" : "text-amber-800")}>{succeeded ? `Nguồn: ${notice.mode} · ${notice.elapsedMs} ms. Bạn vẫn cần kiểm tra lại trước khi lưu.` : `Hệ thống chỉ giữ ${notice.technicalFilledFields.length} trường kỹ thuật an toàn như URL, thời gian và trạng thái request; các ô nội dung cần thử lại hoặc nhập tay.`}</p></div><Badge className={cn("bg-white", succeeded ? "text-emerald-700" : "text-amber-800")}>{succeeded ? "AI thành công" : "Cần kiểm tra"}</Badge></div>{succeeded ? <div className="mt-3 grid gap-2 md:grid-cols-3">{Object.entries(groups).map(([file, fields]) => <div key={file} className="rounded-xl bg-white/80 p-3"><b className="text-xs text-slate-900">{file}</b><p className="mt-1 text-[0.7rem] font-semibold leading-5 text-slate-500">{fields.length ? fields.join(", ") : "Chưa điền"}</p></div>)}</div> : null}{notice.warnings.length ? <div className="mt-3 grid gap-2">{notice.warnings.map((warning) => <p key={warning} className="rounded-xl bg-white/80 px-3 py-2 text-xs font-semibold text-amber-800 ring-1 ring-amber-100">{warning}</p>)}</div> : null}</Card>;
 }
 
 function CollectionCsvPreview({ title, row }: { title: string; row: Record<string, string> }) {
@@ -4954,6 +4971,25 @@ function defaultBatchDeadline() {
   const date = new Date();
   date.setDate(date.getDate() + 7);
   return date.toISOString().slice(0, 10);
+}
+
+function getBatchDeadlineStatus(deadline: string, completed: boolean) {
+  if (completed || !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return null;
+  const deadlineParts = deadline.split("-").map(Number);
+  const todayParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const todayValues = Object.fromEntries(todayParts.map((part) => [part.type, part.value]));
+  const deadlineDay = Date.UTC(deadlineParts[0], deadlineParts[1] - 1, deadlineParts[2]);
+  const todayDay = Date.UTC(Number(todayValues.year), Number(todayValues.month) - 1, Number(todayValues.day));
+  const daysRemaining = Math.round((deadlineDay - todayDay) / 86400000);
+
+  if (daysRemaining < 0) return { label: `Trễ ${Math.abs(daysRemaining)} ngày`, className: "bg-rose-100 text-rose-700 ring-1 ring-rose-200" };
+  if (daysRemaining === 0) return { label: "Hạn hôm nay", className: "bg-amber-100 text-amber-800 ring-1 ring-amber-200" };
+  return { label: `Còn ${daysRemaining} ngày`, className: "bg-sky-100 text-sky-700 ring-1 ring-sky-200" };
 }
 
 function clampSampleTarget(value: number) {
