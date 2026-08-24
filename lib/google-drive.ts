@@ -1,5 +1,6 @@
 ﻿import { createSign } from "crypto";
 import { readFileSync } from "fs";
+import { DATASET_SCHEMA } from "@/lib/viclickstance-schema";
 
 type ServiceAccountKey = {
   client_email: string;
@@ -13,6 +14,7 @@ type DriveFile = {
   mimeType?: string;
   webViewLink?: string;
 };
+
 
 type AssignmentDriveInput = {
   id: string;
@@ -344,17 +346,62 @@ async function updateDriveFileContent(fileId: string, content: string, mimeType 
   });
 }
 
+function parseCsvRows(content: string) {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < content.length; index += 1) {
+    const character = content[index];
+    if (quoted) {
+      if (character === '"' && content[index + 1] === '"') {
+        cell += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        cell += character;
+      }
+    } else if (character === '"') {
+      quoted = true;
+    } else if (character === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (character === "\n") {
+      row.push(cell.replace(/\r$/, ""));
+      if (row.some((value) => value !== "")) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += character;
+    }
+  }
+  if (cell || row.length) {
+    row.push(cell.replace(/\r$/, ""));
+    if (row.some((value) => value !== "")) rows.push(row);
+  }
+  return rows;
+}
+
+function upsertCsvRecord(currentCsv: string, nextRow: Record<string, unknown>) {
+  const parsedRows = parseCsvRows(currentCsv);
+  const currentHeaders = parsedRows[0] ?? [];
+  const headers = [...currentHeaders, ...Object.keys(nextRow).filter((key) => !currentHeaders.includes(key))];
+  const normalizedNextRow = Object.fromEntries(Object.entries(nextRow).map(([key, value]) => [key, String(value ?? "")]));
+  const normalizedRows: Array<Record<string, string>> = parsedRows.slice(1).map((values) => Object.fromEntries(currentHeaders.map((header, index) => [header, values[index] ?? ""])));
+  const rawId = String(nextRow.raw_id ?? "").trim();
+  const existingIndex = rawId ? normalizedRows.findIndex((row) => String(row.raw_id ?? "").trim() === rawId) : -1;
+  if (existingIndex >= 0) normalizedRows[existingIndex] = { ...normalizedRows[existingIndex], ...normalizedNextRow };
+  else normalizedRows.push(normalizedNextRow);
+  return recordsToCsv(normalizedRows, headers.length ? headers : Object.keys(nextRow));
+}
+
 async function appendCsvFile(parentId: string, name: string, row: Record<string, unknown>) {
   const nextCsv = recordToCsv(row);
   const existing = await findChild(parentId, name);
   if (!existing) return createTextFile(parentId, name, nextCsv);
-
   const currentCsv = await downloadDriveText(existing.id).catch(() => "");
-  const nextLines = nextCsv.split(/\r?\n/).filter(Boolean);
-  const rowLine = nextLines[1] ?? "";
-  const content = currentCsv.trim()
-    ? currentCsv.replace(/\s*$/, "\n") + rowLine + "\n"
-    : nextCsv;
+  const content = currentCsv.trim() ? upsertCsvRecord(currentCsv, row) : nextCsv;
   return updateDriveFileContent(existing.id, content, "text/csv");
 }
 
@@ -431,29 +478,39 @@ export function rawDriveBasePath(sourceId: string, month: string, sourceName?: s
   return `02_Raw_Data/${rawSourceDriveFolder(sourceId, sourceName)}/${month}`;
 }
 
-export async function uploadCollectionRawToDrive(input: CollectionDriveSnapshotInput) {
+export async function ensureCollectionRawDriveStructure(input: { sourceId: string; month: string; sourceName?: string | null }) {
   const basePath = rawDriveBasePath(input.sourceId, input.month, input.sourceName);
   const metadataFolder = await ensureDriveFolderPath(`${basePath}/metadata`);
   const htmlFolder = await ensureDriveFolderPath(`${basePath}/html`);
   const imagesFolder = await ensureDriveFolderPath(`${basePath}/images`);
   const logsFolder = await ensureDriveFolderPath(`${basePath}/logs`);
   const masterFolder = await ensureDriveFolderPath("02_Raw_Data/Master_Manifests");
+
+  await createDriveFile(metadataFolder.id, `articles_raw_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.articlesRaw]));
+  await createDriveFile(metadataFolder.id, `image_manifest_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.imageManifest]));
+  await createDriveFile(logsFolder.id, `crawl_log_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.crawlLog]));
+  await createDriveFile(masterFolder.id, "articles_raw_master.csv", recordsToCsv([], [...DATASET_SCHEMA.articlesRaw]));
+  await createDriveFile(masterFolder.id, "image_manifest_master.csv", recordsToCsv([], [...DATASET_SCHEMA.imageManifest]));
+  await createDriveFile(masterFolder.id, "crawl_log_master.csv", recordsToCsv([], [...DATASET_SCHEMA.crawlLog]));
+
+  return { basePath, metadataFolder, htmlFolder, imagesFolder, logsFolder, masterFolder };
+}
+
+export async function uploadCollectionRawToDrive(input: CollectionDriveSnapshotInput) {
+  const { basePath, metadataFolder, htmlFolder, imagesFolder, logsFolder, masterFolder } = await ensureCollectionRawDriveStructure(input);
   const files: DriveFile[] = [];
 
+  if (!input.htmlContent?.length) throw new Error("Thiếu HTML gốc để lưu lên Drive.");
+  if (!input.imageUpload?.base64) throw new Error("Thiếu file ảnh gốc để lưu lên Drive.");
+
+  files.push(await createDriveFile(htmlFolder.id, input.htmlFileName, input.htmlContent, "application/gzip"));
+  files.push(await createDriveFile(imagesFolder.id, input.imageFileName, Buffer.from(input.imageUpload.base64, "base64"), input.imageUpload.mimeType || "application/octet-stream"));
   files.push(await appendCsvFile(metadataFolder.id, `articles_raw_${input.sourceId}_${input.month}.csv`, input.rows.articlesRaw));
   files.push(await appendCsvFile(metadataFolder.id, `image_manifest_${input.sourceId}_${input.month}.csv`, input.rows.imageManifest));
   files.push(await appendCsvFile(logsFolder.id, `crawl_log_${input.sourceId}_${input.month}.csv`, input.rows.crawlLog));
   files.push(await appendCsvFile(masterFolder.id, "articles_raw_master.csv", input.rows.articlesRaw));
   files.push(await appendCsvFile(masterFolder.id, "image_manifest_master.csv", input.rows.imageManifest));
   files.push(await appendCsvFile(masterFolder.id, "crawl_log_master.csv", input.rows.crawlLog));
-
-  if (input.htmlContent?.length) {
-    files.push(await createDriveFile(htmlFolder.id, input.htmlFileName, input.htmlContent, "application/gzip"));
-  }
-
-  if (input.imageUpload?.base64) {
-    files.push(await createDriveFile(imagesFolder.id, input.imageFileName, Buffer.from(input.imageUpload.base64, "base64"), input.imageUpload.mimeType || "application/octet-stream"));
-  }
 
   return { basePath, metadataFolder, htmlFolder, imagesFolder, logsFolder, masterFolder, files };
 }

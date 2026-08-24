@@ -1,6 +1,6 @@
 ﻿import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
-import { ensureAssignmentDriveManifest, findDriveFileByPath, isGoogleDriveConfigured, trashDriveFile, uploadDeletedBatchBackupToDrive } from "@/lib/google-drive";
+import { ensureAssignmentDriveManifest, ensureCollectionRawDriveStructure, findDriveFileByPath, isGoogleDriveConfigured, trashDriveFile, uploadDeletedBatchBackupToDrive } from "@/lib/google-drive";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
@@ -466,6 +466,21 @@ export async function POST(request: Request) {
   let responseAssignments = assignmentInsert.data ?? [];
   if (isGoogleDriveConfigured() && responseAssignments.length) {
     try {
+      const rawStructures = new Map<string, { sourceId: string; month: string; sourceName?: string }>();
+      for (const collectionBatch of collectionRows) {
+        const key = `${collectionBatch.source_id}:${collectionBatch.batch_month}`;
+        if (!rawStructures.has(key)) {
+          rawStructures.set(key, {
+            sourceId: collectionBatch.source_id,
+            month: collectionBatch.batch_month,
+            sourceName: officialSourceById(collectionBatch.source_id)?.name
+          });
+        }
+      }
+      for (const structure of rawStructures.values()) {
+        await ensureCollectionRawDriveStructure(structure);
+      }
+
       const updatedAssignments = [];
       for (const assignment of responseAssignments) {
         const drive = await ensureAssignmentDriveManifest(assignment as any);
