@@ -6,7 +6,8 @@
     "dev": "next dev -p 18912",
     "build": "next build",
     "start": "next start -p 18912",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "repair:drive-raw": "node scripts/repair-drive-raw.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "latest",

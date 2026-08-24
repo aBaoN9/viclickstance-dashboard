@@ -2,6 +2,7 @@ import { gzipSync } from "zlib";
 import { z } from "zod";
 import { isAppRole } from "@/lib/auth-roles";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { withRawDriveManifestLock } from "@/lib/drive-manifest-lock";
 import { isGoogleDriveConfigured, rawDriveBasePath, uploadCollectionRawToDrive } from "@/lib/google-drive";
 import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
@@ -294,7 +295,7 @@ export async function POST(request: Request) {
           imageManifest: { ...rows.imageManifest, local_image_path: `${driveBasePath}/images/${canonicalImageFileName}`, image_extension: canonicalImageExtension },
           crawlLog: rows.crawlLog
         };
-        driveResult = await uploadCollectionRawToDrive({
+        driveResult = await withRawDriveManifestLock(() => uploadCollectionRawToDrive({
           rawId,
           sourceId,
           sourceName,
@@ -304,7 +305,7 @@ export async function POST(request: Request) {
           rows: normalizedRows,
           imageUpload: imageUpload ? { base64: imageUpload.base64, mimeType: imageUpload.mimeType } : null,
           htmlContent
-        });
+        }));
         driveStatus = "SUCCESS";
       } catch (error) {
         driveStatus = "FAILED";
@@ -391,10 +392,16 @@ function normalizePageStatus(value: unknown) {
 async function fetchArticleHtmlGzip(url: string) {
   if (!url) return null;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+  const timeout = setTimeout(() => controller.abort(), 20000);
   try {
     const response = await fetch(url, {
-      headers: { "User-Agent": "ViClickStanceBot/0.1 (+data collection audit)" },
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.7,en;q=0.6",
+        "Cache-Control": "no-cache"
+      },
+      redirect: "follow",
       signal: controller.signal
     });
     if (!response.ok) return null;
