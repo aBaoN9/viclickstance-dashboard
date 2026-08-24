@@ -2,6 +2,7 @@
 import { requireApiProfile } from "@/lib/api-auth";
 import { ensureAssignmentDriveManifest, findDriveFileByPath, isGoogleDriveConfigured, trashDriveFile, uploadDeletedBatchBackupToDrive } from "@/lib/google-drive";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
 type Stage = "COLLECTION" | "PROCESSING" | "ANNOTATION";
 
@@ -337,7 +338,7 @@ export async function POST(request: Request) {
   }
 
   const [sourceResult, categoryResult, projectCodeResult, existingCollectionResult, existingRawResult] = await Promise.all([
-    supabaseAdmin!.from("official_sources").select("source_id, is_active").in("source_id", sourceIds),
+    supabaseAdmin!.from("official_sources").select("source_id, source_name, source_domain, is_active").in("source_id", sourceIds),
     supabaseAdmin!.from("project_categories").select("project_category").in("project_category", categoryCodes),
     supabaseAdmin!.from("project_batches").select("project_batch_code"),
     supabaseAdmin!.from("collection_batches").select("crawl_batch_id, source_id, batch_month, range_end"),
@@ -353,6 +354,23 @@ export async function POST(request: Request) {
   const validCategories = categoryCodes.filter((category) => validCategoryCodes.has(category));
   if (!validSources.length || !validCategories.length) {
     return Response.json({ success: false, message: "Nguồn hoặc category chưa hợp lệ." }, { status: 400 });
+  }
+
+  const sourceRows = new Map((sourceResult.data ?? []).map((source) => [source.source_id, source]));
+  const misalignedSources = validSources.flatMap((sourceId) => {
+    const current = sourceRows.get(sourceId);
+    const expected = officialSourceById(sourceId);
+    if (!current || !expected || sourceMatchesGuide(sourceId, current.source_domain)) return [];
+    return [{ sourceId, currentName: current.source_name, currentDomain: current.source_domain, expectedName: expected.name, expectedDomain: expected.domain }];
+  });
+  if (misalignedSources.length) {
+    const detail = misalignedSources.map((source) => `${source.sourceId}: ${source.currentName} → ${source.expectedName}`).join(", ");
+    return Response.json({
+      success: false,
+      message: `Chưa thể giao batch vì danh mục nguồn trên Supabase chưa khớp guide: ${detail}. Cần hoàn tất migration nguồn trước.`,
+      code: "SOURCE_GUIDE_MISMATCH",
+      sources: misalignedSources
+    }, { status: 409 });
   }
 
   const projectBatchCode = nextProjectBatchCode((projectCodeResult.data ?? []).map((batch) => batch.project_batch_code));
@@ -395,7 +413,10 @@ export async function POST(request: Request) {
     file_manifest: stageManifest(projectBatchCode, stage, range.code)
   })));
 
-  const combos = months.flatMap((month) => validSources.flatMap((sourceId) => validCategories.map((category) => ({ month, sourceId, category }))));
+  const combos = months.flatMap((month) => validSources.flatMap((sourceId) => validCategories.filter((category) => sourceCategoryAllowed(sourceId, category)).map((category) => ({ month, sourceId, category }))));
+  if (!combos.length) {
+    return Response.json({ success: false, message: "Không có cặp nguồn-category phù hợp theo guide." }, { status: 400 });
+  }
   const plannedCombos = combos.slice(0, Math.min(combos.length, parsed.data.totalTarget));
   const baseComboTarget = Math.floor(parsed.data.totalTarget / plannedCombos.length);
   let comboRemainder = parsed.data.totalTarget % plannedCombos.length;
