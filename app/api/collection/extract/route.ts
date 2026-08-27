@@ -5,7 +5,9 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const DEEPSEEK_TOTAL_BUDGET_MS = 54000;
-const DEEPSEEK_TIMEOUT_MS = 48000;
+const DEEPSEEK_PRIMARY_TIMEOUT_MS = 32000;
+const DEEPSEEK_RETRY_TIMEOUT_MS = 14000;
+const DEEPSEEK_REPAIR_TIMEOUT_MS = 8000;
 const EXTRACTION_CACHE_TTL_MS = 10 * 60 * 1000;
 const DEEPSEEK_CRAWLER_VERSION = "vcs-deepseek-v1";
 
@@ -261,29 +263,85 @@ async function extractWithDeepSeekCached(input: DeepSeekExtractionInput) {
 
 async function runDeepSeekExtraction(input: DeepSeekExtractionInput): Promise<AiExtractionResult> {
   const attempts: AiAttempt[] = [];
-  const messages = buildExtractionMessages(input);
   const deepSeekKey = process.env.DEEPSEEK_API_KEY;
   if (!deepSeekKey) throw new Error("Chưa cấu hình DEEPSEEK_API_KEY.");
   const deepSeekModel = process.env.DEEPSEEK_MODEL || "deepseek-v4-flash";
   const deepSeekBaseUrl = trimTrailingSlash(process.env.DEEPSEEK_API_BASE_URL || "https://api.deepseek.com");
-  const deepSeekStartedAt = Date.now();
-  try {
-    const response = await requestAiChat({
-      provider: "deepseek",
-      apiKey: deepSeekKey,
-      baseUrl: deepSeekBaseUrl,
-      model: deepSeekModel,
-      messages,
-      timeoutMs: remainingAiBudget(input.startedAt, clamp(Number(process.env.DEEPSEEK_TIMEOUT_MS || DEEPSEEK_TIMEOUT_MS), 12000, DEEPSEEK_TIMEOUT_MS))
-    });
-    const values = tryParseModelValues(response.content);
-    if (!values || !hasRequiredExtractionFields(values)) throw new Error("DeepSeek trả JSON nhưng thiếu tiêu đề hoặc nội dung chính.");
-    attempts.push({ provider: "deepseek", model: deepSeekModel, ok: true, elapsedMs: response.elapsedMs, usage: response.usage });
-    return { provider: "deepseek", model: deepSeekModel, values, attempts, usage: sumUsage(attempts) };
-  } catch (error) {
-    attempts.push({ provider: "deepseek", model: deepSeekModel, ok: false, elapsedMs: Date.now() - deepSeekStartedAt, error: errorMessage(error) });
-    throw new Error(`DeepSeek lỗi: ${attempts[0]?.error || "không rõ"}`);
-  }
+  const configuredTimeoutMs = Number(process.env.DEEPSEEK_TIMEOUT_MS || 0) || DEEPSEEK_PRIMARY_TIMEOUT_MS;
+  const primaryTimeoutMs = clamp(configuredTimeoutMs, 12000, DEEPSEEK_PRIMARY_TIMEOUT_MS);
+  const contents: string[] = [];
+
+  const primaryResponse = await requestAiChat({
+    provider: "deepseek",
+    apiKey: deepSeekKey,
+    baseUrl: deepSeekBaseUrl,
+    model: deepSeekModel,
+    messages: buildExtractionMessages(input),
+    timeoutMs: remainingAiBudget(input.startedAt, primaryTimeoutMs)
+  });
+  contents.push(primaryResponse.content);
+  const primaryValues = tryParseModelValues(primaryResponse.content);
+  attempts.push({
+    provider: "deepseek",
+    model: deepSeekModel,
+    ok: Boolean(primaryValues),
+    elapsedMs: primaryResponse.elapsedMs,
+    error: primaryValues ? undefined : "Phản hồi chính chưa phải JSON sử dụng được.",
+    usage: primaryResponse.usage
+  });
+  if (primaryValues) return { provider: "deepseek", model: deepSeekModel, values: primaryValues, attempts, usage: sumUsage(attempts) };
+
+  const retryResponse = await requestAiChat({
+    provider: "deepseek",
+    apiKey: deepSeekKey,
+    baseUrl: deepSeekBaseUrl,
+    model: deepSeekModel,
+    messages: buildDeepSeekRetryMessages(input),
+    timeoutMs: remainingAiBudget(input.startedAt, DEEPSEEK_RETRY_TIMEOUT_MS)
+  });
+  contents.push(retryResponse.content);
+  const retryValues = tryParseModelValues(retryResponse.content);
+  attempts.push({
+    provider: "deepseek",
+    model: deepSeekModel,
+    ok: Boolean(retryValues),
+    elapsedMs: retryResponse.elapsedMs,
+    error: retryValues ? undefined : "Phản hồi thử lại chưa phải JSON sử dụng được.",
+    usage: retryResponse.usage
+  });
+  if (retryValues) return { provider: "deepseek", model: deepSeekModel, values: retryValues, attempts, usage: sumUsage(attempts) };
+
+  const repairResponse = await requestAiChat({
+    provider: "deepseek",
+    apiKey: deepSeekKey,
+    baseUrl: deepSeekBaseUrl,
+    model: deepSeekModel,
+    timeoutMs: remainingAiBudget(input.startedAt, DEEPSEEK_REPAIR_TIMEOUT_MS),
+    messages: [
+      {
+        role: "system",
+        content: "Bạn chỉ sửa định dạng. Trả về đúng một JSON object hợp lệ, không markdown, không giải thích. Field không có dữ liệu để chuỗi rỗng."
+      },
+      {
+        role: "user",
+        content: `Chuyển nội dung sau thành JSON object hợp lệ cho các field: headline_raw, lead_raw, body_excerpt_raw, body_word_count, category_raw, subcategory_raw, publish_datetime_raw, publish_datetime_iso, updated_datetime_iso, author_raw, article_type, thumbnail_url, image_url, image_alt, image_caption, image_credit, paywall_flag, sponsored_flag.
+
+Nội dung cần sửa:
+${contents.join("\n\n---\n\n").slice(0, 9000)}`
+      }
+    ]
+  });
+  const repairValues = tryParseModelValues(repairResponse.content);
+  attempts.push({
+    provider: "deepseek",
+    model: deepSeekModel,
+    ok: Boolean(repairValues),
+    elapsedMs: repairResponse.elapsedMs,
+    error: repairValues ? undefined : "Phản hồi sửa JSON vẫn chưa sử dụng được.",
+    usage: repairResponse.usage
+  });
+  if (repairValues) return { provider: "deepseek", model: deepSeekModel, values: repairValues, attempts, usage: sumUsage(attempts) };
+  throw new Error("DeepSeek trả dữ liệu chưa đúng định dạng JSON sau 3 lần thử.");
 }
 
 function buildExtractionMessages(input: DeepSeekExtractionInput) {
@@ -295,6 +353,27 @@ function buildExtractionMessages(input: DeepSeekExtractionInput) {
     { role: "user", content: buildDeepSeekPrompt(input) }
   ];
   return messages;
+}
+
+function buildDeepSeekRetryMessages(input: DeepSeekExtractionInput) {
+  return [
+    {
+      role: "system",
+      content: "Bạn là bộ trích xuất metadata. Bắt buộc chỉ trả về một JSON object hợp lệ. Không markdown, không chú thích, không văn bản ngoài JSON."
+    },
+    {
+      role: "user",
+      content: `Trích xuất lại bài báo này. Field không thấy thì để chuỗi rỗng. author_raw không được là tên nguồn báo.
+URL: ${input.url}
+Final URL: ${input.finalUrl}
+Nguồn: ${input.detectedSource || ""}
+Category cố định: ${input.requestedProjectCategory || ""}
+Metadata: ${JSON.stringify(input.metadata).slice(0, 1800)}
+Nội dung: ${input.articleText.slice(0, 2500)}
+
+JSON keys bắt buộc: headline_raw, lead_raw, body_excerpt_raw, body_word_count, category_raw, subcategory_raw, publish_datetime_raw, publish_datetime_iso, updated_datetime_iso, author_raw, article_type, thumbnail_url, image_url, image_alt, image_caption, image_credit, paywall_flag, sponsored_flag.`
+    }
+  ];
 }
 
 async function requestAiChat(input: { provider: AiProvider; apiKey?: string; baseUrl: string; model: string; messages: Array<{ role: string; content: string }>; timeoutMs: number }) {
@@ -311,7 +390,7 @@ async function requestAiChat(input: { provider: AiProvider; apiKey?: string; bas
       messages: input.messages,
       response_format: { type: "json_object" },
       temperature: 0,
-      max_tokens: Number(process.env.DEEPSEEK_MAX_TOKENS || 1200),
+      max_tokens: Number(process.env.DEEPSEEK_MAX_TOKENS || 1600),
       thinking: { type: "disabled" }
     }),
     signal: controller.signal
@@ -468,10 +547,6 @@ function tryParseModelValues(content: string) {
   } catch {
     return null;
   }
-}
-
-function hasRequiredExtractionFields(values: ExtractValues) {
-  return Boolean(values.headline_raw && (values.lead_raw || values.body_excerpt_raw));
 }
 
 function normalizeUsage(value: unknown): AiUsage {
