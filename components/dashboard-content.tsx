@@ -41,6 +41,8 @@ type ScopeCounts = {
   projectBatches: number;
   collectionBatches: number;
   rawArticles: number;
+  eligibleRawArticles: number;
+  excludedRawArticles: number;
   driveSuccess: number;
   processingRuns: number;
   processedSamples: number;
@@ -158,7 +160,7 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
     const batches = counts?.collectionBatches ?? 0;
     const submissions = counts?.annotationSubmissions ?? 0;
     return [
-      { title: "Raw articles", value: raw.toLocaleString("vi-VN"), note: `Mục tiêu phạm vi: ${(counts?.target ?? 0).toLocaleString("vi-VN")}`, tone: "emerald" },
+      { title: "Raw articles", value: raw.toLocaleString("vi-VN"), note: `${counts?.eligibleRawArticles ?? raw} đủ điều kiện · ${counts?.excludedRawArticles ?? 0} loại trừ`, tone: "emerald" },
       { title: "Processed samples", value: processed.toLocaleString("vi-VN"), note: `${counts?.validProcessedSamples ?? 0} mẫu VALID`, tone: "violet" },
       { title: "Collection batches", value: batches.toLocaleString("vi-VN"), note: `${counts?.projectBatches ?? 0} batch lớn trong phạm vi`, tone: "blue" },
       { title: "Annotation submissions", value: submissions.toLocaleString("vi-VN"), note: `${counts?.annotatedSamples ?? 0} mẫu đã có nhãn`, tone: "amber" }
@@ -302,7 +304,7 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
             </Button>
             <div className="rounded-2xl bg-slate-50 p-4 text-sm font-semibold text-slate-600">
               <div>Phạm vi: {scope?.label ?? "--"}</div>
-              <div>Role 1 raw: {scope?.counts.rawArticles ?? 0}</div>
+              <div>Role 1 raw: {scope?.counts.eligibleRawArticles ?? 0} đủ điều kiện / {scope?.counts.rawArticles ?? 0} đã lưu</div>
               <div>Role 2 processed: {scope?.counts.processedSamples ?? 0}</div>
               <div>Role 3 submissions: {scope?.counts.annotationSubmissions ?? 0}</div>
               <div>Final records: {scope?.counts.finalDatasetRecords ?? 0}</div>
@@ -320,8 +322,8 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
       </section>
 
       <section className="grid gap-4 lg:grid-cols-[repeat(2,minmax(0,1fr))] 2xl:grid-cols-[repeat(3,minmax(0,1fr))]">
-        <DonutChartCard title="Phân bổ theo nguồn" data={scope?.distributions.sources ?? []} centerValue={String(scope?.counts.rawArticles ?? 0)} centerLabel="raw" compact />
-        <DonutChartCard title="Phân bổ theo danh mục" data={scope?.distributions.categories ?? []} centerValue={String(scope?.counts.rawArticles ?? 0)} centerLabel="raw" compact />
+        <DonutChartCard title="Phân bổ theo nguồn" data={scope?.distributions.sources ?? []} centerValue={String(scope?.counts.eligibleRawArticles ?? 0)} centerLabel="raw đạt" compact />
+        <DonutChartCard title="Phân bổ theo danh mục" data={scope?.distributions.categories ?? []} centerValue={String(scope?.counts.eligibleRawArticles ?? 0)} centerLabel="raw đạt" compact />
         <CircularProgressCard imageQuality={scope?.imageQuality ?? { valid: 0, total: 0, percent: 0 }} />
       </section>
 
@@ -334,6 +336,8 @@ function DashboardHero({ summary, isLoading, onRefresh, onExportCsv }: { summary
   const scope = summary?.scope;
   const counts = scope?.counts;
   const rawArticles = counts?.rawArticles ?? 0;
+  const eligibleRawArticles = counts?.eligibleRawArticles ?? rawArticles;
+  const excludedRawArticles = counts?.excludedRawArticles ?? 0;
   const processedSamples = counts?.processedSamples ?? 0;
   const submissions = counts?.annotationSubmissions ?? 0;
   const heroStats = [
@@ -344,15 +348,15 @@ function DashboardHero({ summary, isLoading, onRefresh, onExportCsv }: { summary
   const pipelineStages = [
     {
       name: "Thu thập",
-      done: rawArticles,
+      done: eligibleRawArticles,
       target: counts?.target ?? 0,
-      note: `${counts?.driveSuccess ?? 0} raw đã lên Drive`,
+      note: `${rawArticles} đã lưu · ${excludedRawArticles} loại trừ`,
       color: "bg-emerald-500"
     },
     {
       name: "Xử lý",
       done: processedSamples,
-      target: rawArticles,
+      target: eligibleRawArticles,
       note: `${counts?.validProcessedSamples ?? 0} mẫu VALID`,
       color: "bg-violet-500"
     },
@@ -374,7 +378,7 @@ function DashboardHero({ summary, isLoading, onRefresh, onExportCsv }: { summary
           <Sparkles className="h-3.5 w-3.5" /> ViClickStance · Data workspace
         </span>
         <h2 className="mt-5 max-w-[45rem] text-[clamp(2.25rem,5vw,4rem)] font-black leading-[0.94] tracking-[-0.085em]">Dashboard điều hành dữ liệu</h2>
-        <p className="mt-4 max-w-[42rem] text-sm leading-6 text-white/80">{isLoading ? "Đang cập nhật số liệu từ Supabase..." : hasAnyData ? `Đang xem ${scope?.label ?? "phạm vi đã chọn"}: ${rawArticles.toLocaleString("vi-VN")} raw, ${processedSamples.toLocaleString("vi-VN")} processed và ${submissions.toLocaleString("vi-VN")} phiếu gán nhãn.` : `Phạm vi ${scope?.label ?? "đã chọn"} chưa có dữ liệu.`}</p>
+        <p className="mt-4 max-w-[42rem] text-sm leading-6 text-white/80">{isLoading ? "Đang cập nhật số liệu từ Supabase..." : hasAnyData ? `Đang xem ${scope?.label ?? "phạm vi đã chọn"}: ${eligibleRawArticles.toLocaleString("vi-VN")} raw đủ điều kiện, ${excludedRawArticles.toLocaleString("vi-VN")} raw loại trừ, ${processedSamples.toLocaleString("vi-VN")} processed và ${submissions.toLocaleString("vi-VN")} phiếu gán nhãn.` : `Phạm vi ${scope?.label ?? "đã chọn"} chưa có dữ liệu.`}</p>
         <div className="mt-7 flex flex-wrap gap-3">
           {heroStats.map(({ label, value, icon: Icon }) => (
             <div key={label} className="rounded-[1.1rem] border border-white/13 bg-white/12 px-4 py-3 backdrop-blur">

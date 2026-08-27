@@ -1,12 +1,13 @@
+import { requireApiProfile } from "@/lib/api-auth";
 import { OFFICIAL_SOURCES } from "@/lib/viclickstance-schema";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const DEEPSEEK_TOTAL_BUDGET_MS = 54000;
-const DEEPSEEK_PRIMARY_TIMEOUT_MS = 32000;
-const DEEPSEEK_RETRY_TIMEOUT_MS = 14000;
-const DEEPSEEK_REPAIR_TIMEOUT_MS = 8000;
+const DEEPSEEK_TIMEOUT_MS = 48000;
+const EXTRACTION_CACHE_TTL_MS = 10 * 60 * 1000;
+const DEEPSEEK_CRAWLER_VERSION = "vcs-deepseek-v1";
 
 const contentFieldKeys = [
   "headlineRaw",
@@ -38,6 +39,17 @@ type ExtractRequest = {
 };
 
 type ExtractValues = Record<string, string>;
+type AiProvider = "deepseek";
+type AiUsage = { promptTokens: number; completionTokens: number; totalTokens: number };
+type AiAttempt = { provider: AiProvider; model: string; ok: boolean; elapsedMs: number; error?: string; usage?: AiUsage };
+type AiExtractionResult = {
+  provider: AiProvider;
+  model: string;
+  values: ExtractValues;
+  attempts: AiAttempt[];
+  usage: AiUsage;
+  cacheHit?: boolean;
+};
 type ArticleSnapshot = {
   html: string;
   text: string;
@@ -47,6 +59,9 @@ type ArticleSnapshot = {
   contentType: string;
   elapsedMs: number;
 };
+
+const extractionCache = new Map<string, { expiresAt: number; result: AiExtractionResult }>();
+const inFlightExtractions = new Map<string, Promise<AiExtractionResult>>();
 
 const extractionSchema = {
   type: "object",
@@ -72,10 +87,15 @@ const extractionSchema = {
 
 export async function POST(request: Request) {
   const startedAt = Date.now();
+  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "COLLECTION_MEMBER"]);
+  if ("response" in auth) return auth.response;
+
   const body = await request.json().catch(() => ({})) as ExtractRequest;
   const normalizedUrl = normalizeArticleUrl(body.url ?? "");
   const detectedSource = OFFICIAL_SOURCES.find((source) => normalizedUrl.toLowerCase().includes(source.domain.toLowerCase()));
   const requestDatetime = new Date().toISOString();
+  const requesterCode = getProfileCode(auth.profile.full_name, auth.profile.email);
+  const collectorId = auth.profile.role === "COLLECTION_MEMBER" ? requesterCode || body.collectorId || "C01" : body.collectorId || requesterCode || "C01";
 
   if (!normalizedUrl) {
     return Response.json({ success: false, mode: "validation", values: {}, filledFields: [], warnings: ["URL bài viết chưa hợp lệ."], elapsedMs: Date.now() - startedAt }, { status: 400 });
@@ -97,8 +117,8 @@ export async function POST(request: Request) {
     retryCount: "0",
     contentType: "text/html",
     elapsedMs: String(Date.now() - startedAt),
-    crawlerVersion: body.crawlerVersion || "deepseek-ai-v0.1",
-    collectorId: body.collectorId || "C01",
+    crawlerVersion: body.crawlerVersion || DEEPSEEK_CRAWLER_VERSION,
+    collectorId,
     projectCategory: body.projectCategory || ""
   };
 
@@ -124,80 +144,80 @@ export async function POST(request: Request) {
 
   let mode = "safe-url-metadata";
   let model = "";
-  const deepSeekKey = process.env.DEEPSEEK_API_KEY;
-  let deepSeekAttempted = false;
-  let deepSeekError = "";
+  let aiResult: AiExtractionResult | null = null;
+  let snapshot: ArticleSnapshot | null = null;
+  let aiError = "";
 
-  if (deepSeekKey) {
-    deepSeekAttempted = true;
-    try {
-      const snapshot = await fetchArticleSnapshot(normalizedUrl);
-      const deepSeekResult = await extractWithDeepSeek({
-        apiKey: deepSeekKey,
-        url: normalizedUrl,
-        finalUrl: snapshot.finalUrl,
-        requestedProjectCategory: body.projectCategory || "",
-        detectedSource: detectedSource ? `${detectedSource.id} - ${detectedSource.name} - ${detectedSource.domain}` : "",
-        metadata: snapshot.metadata,
-        articleText: snapshot.text,
-        startedAt
-      });
-      model = deepSeekResult.model;
-      const imageUrl = firstString(deepSeekResult.values.thumbnail_url, deepSeekResult.values.image_url, snapshot.metadata.og_image, snapshot.metadata.twitter_image);
-      const publishIso = normalizeDate(firstString(deepSeekResult.values.publish_datetime_iso, deepSeekResult.values.publish_datetime_raw, snapshot.metadata.article_published_time, snapshot.metadata.pubdate, snapshot.metadata.publishdate, snapshot.metadata.date));
-      const updatedIso = normalizeDate(firstString(deepSeekResult.values.updated_datetime_iso, snapshot.metadata.article_modified_time, snapshot.metadata.lastmod));
+  try {
+    snapshot = await fetchArticleSnapshot(normalizedUrl);
+    aiResult = await extractWithDeepSeekCached({
+      url: normalizedUrl,
+      finalUrl: snapshot.finalUrl,
+      requestedProjectCategory: body.projectCategory || "",
+      detectedSource: detectedSource ? `${detectedSource.id} - ${detectedSource.name} - ${detectedSource.domain}` : "",
+      metadata: snapshot.metadata,
+      articleText: snapshot.text,
+      startedAt
+    });
+    model = aiResult.model;
+    mode = "deepseek-ai";
+    safeValues.crawlerVersion = `${DEEPSEEK_CRAWLER_VERSION}:${aiResult.model}`;
+    const imageUrl = firstString(aiResult.values.thumbnail_url, aiResult.values.image_url, snapshot.metadata.og_image, snapshot.metadata.twitter_image);
+    const publishIso = normalizeDate(firstString(aiResult.values.publish_datetime_iso, aiResult.values.publish_datetime_raw, snapshot.metadata.article_published_time, snapshot.metadata.pubdate, snapshot.metadata.publishdate, snapshot.metadata.date));
+    const updatedIso = normalizeDate(firstString(aiResult.values.updated_datetime_iso, snapshot.metadata.article_modified_time, snapshot.metadata.lastmod));
 
-      mode = "deepseek-ai";
-      Object.assign(safeValues, compactValues({
-        canonicalUrl: firstString(snapshot.metadata.canonical_url, snapshot.metadata.og_url, deepSeekResult.values.canonical_url, snapshot.finalUrl, normalizedUrl),
-        finalUrl: firstString(snapshot.finalUrl, deepSeekResult.values.final_url, normalizedUrl),
-        headlineRaw: firstString(deepSeekResult.values.headline_raw, snapshot.metadata.og_title, snapshot.metadata.twitter_title, snapshot.metadata.title),
-        leadRaw: firstString(deepSeekResult.values.lead_raw, snapshot.metadata.description, snapshot.metadata.og_description, snapshot.metadata.twitter_description),
-        bodyExcerptRaw: firstString(deepSeekResult.values.body_excerpt_raw, snapshot.text.slice(0, 500)),
-        bodyWordCount: wordCount(firstString(deepSeekResult.values.body_excerpt_raw, snapshot.text)),
-        categoryRaw: firstString(deepSeekResult.values.category_raw, snapshot.metadata.article_section, snapshot.metadata.section),
-        subcategoryRaw: firstString(deepSeekResult.values.subcategory_raw),
-        publishDatetimeRaw: firstString(deepSeekResult.values.publish_datetime_raw, snapshot.metadata.article_published_time, snapshot.metadata.pubdate, snapshot.metadata.publishdate, snapshot.metadata.date),
-        publishDatetimeIso: publishIso,
-        updatedDatetimeIso: updatedIso,
-        authorRaw: sanitizeAuthorRaw(firstString(deepSeekResult.values.author_raw, snapshot.metadata.author, snapshot.metadata.article_author), detectedSource),
-        articleType: firstString(deepSeekResult.values.article_type, snapshot.metadata.og_type, "article"),
-        thumbnailUrl: imageUrl,
-        imageUrl,
-        imageAlt: firstString(deepSeekResult.values.image_alt, snapshot.metadata.og_image_alt),
-        imageCaption: firstString(deepSeekResult.values.image_caption),
-        imageCredit: firstString(deepSeekResult.values.image_credit),
-        paywallFlag: normalizeFlag(firstString(deepSeekResult.values.paywall_flag), snapshot.html, ["paywall", "đăng nhập", "subscriber"]),
-        sponsoredFlag: normalizeFlag(firstString(deepSeekResult.values.sponsored_flag), snapshot.text + " " + snapshot.html, ["tài trợ", "quảng cáo", "advertorial", "doanh nghiệp tự giới thiệu"]),
-        contentType: firstString(snapshot.contentType, "text/html"),
-        articleHttpStatus: String(snapshot.httpStatus || 200),
-        crawlHttpStatus: String(snapshot.httpStatus || 200),
-        elapsedMs: String(snapshot.elapsedMs)
-      }));
-    } catch (error) {
-      deepSeekError = error instanceof Error ? error.message : "Lỗi không xác định";
-      warnings.push(`Chưa trích xuất được bằng DeepSeek: ${deepSeekError}.`);
-    }
-  } else {
-    warnings.push("Chưa cấu hình DEEPSEEK_API_KEY nên chưa bật được Trích xuất AI.");
+    Object.assign(safeValues, compactValues({
+      canonicalUrl: firstString(snapshot.metadata.canonical_url, snapshot.metadata.og_url, aiResult.values.canonical_url, snapshot.finalUrl, normalizedUrl),
+      finalUrl: firstString(snapshot.finalUrl, aiResult.values.final_url, normalizedUrl),
+      headlineRaw: firstString(aiResult.values.headline_raw, snapshot.metadata.og_title, snapshot.metadata.twitter_title, snapshot.metadata.title),
+      leadRaw: firstString(aiResult.values.lead_raw, snapshot.metadata.description, snapshot.metadata.og_description, snapshot.metadata.twitter_description),
+      bodyExcerptRaw: firstString(aiResult.values.body_excerpt_raw, snapshot.text.slice(0, 500)),
+      bodyWordCount: wordCount(firstString(aiResult.values.body_excerpt_raw, snapshot.text)),
+      categoryRaw: firstString(aiResult.values.category_raw, snapshot.metadata.article_section, snapshot.metadata.section),
+      subcategoryRaw: firstString(aiResult.values.subcategory_raw),
+      publishDatetimeRaw: firstString(aiResult.values.publish_datetime_raw, snapshot.metadata.article_published_time, snapshot.metadata.pubdate, snapshot.metadata.publishdate, snapshot.metadata.date),
+      publishDatetimeIso: publishIso,
+      updatedDatetimeIso: updatedIso,
+      authorRaw: sanitizeAuthorRaw(firstString(aiResult.values.author_raw, snapshot.metadata.author, snapshot.metadata.article_author), detectedSource),
+      articleType: firstString(aiResult.values.article_type, snapshot.metadata.og_type, "article"),
+      thumbnailUrl: imageUrl,
+      imageUrl,
+      imageAlt: firstString(aiResult.values.image_alt, snapshot.metadata.og_image_alt),
+      imageCaption: firstString(aiResult.values.image_caption),
+      imageCredit: firstString(aiResult.values.image_credit),
+      paywallFlag: normalizeFlag(firstString(aiResult.values.paywall_flag), snapshot.html, ["paywall", "đăng nhập", "subscriber"]),
+      sponsoredFlag: normalizeFlag(firstString(aiResult.values.sponsored_flag), snapshot.text + " " + snapshot.html, ["tài trợ", "quảng cáo", "advertorial", "doanh nghiệp tự giới thiệu"]),
+      contentType: firstString(snapshot.contentType, "text/html"),
+      articleHttpStatus: String(snapshot.httpStatus || 200),
+      crawlHttpStatus: String(snapshot.httpStatus || 200),
+      elapsedMs: String(snapshot.elapsedMs)
+    }));
+  } catch (error) {
+    aiError = error instanceof Error ? error.message : "Lỗi không xác định";
+    warnings.push(`AI chưa trích xuất được nội dung: ${aiError}.`);
   }
 
-  if (mode !== "deepseek-ai") warnings.push("DeepSeek chưa trả đủ dữ liệu; có thể thử lại hoặc nhập tay các field còn thiếu.");
+  if (!aiResult) warnings.push("Có thể thử lại sau hoặc nhập tay các field còn thiếu.");
   const filledFields = Object.entries(safeValues).filter(([, value]) => value !== "" && value !== undefined).map(([field]) => field);
   const contentFilledFields = contentFieldKeys.filter((field) => Boolean(safeValues[field]));
   const technicalFilledFields = filledFields.filter((field) => !contentFieldKeys.includes(field as (typeof contentFieldKeys)[number]));
-  const aiSuccess = mode === "deepseek-ai" && contentFilledFields.length > 0;
+  const aiSuccess = Boolean(aiResult && contentFilledFields.length > 0);
   const elapsedMs = Date.now() - startedAt;
 
   console.info("[collection-extract]", JSON.stringify({
     mode,
     aiSuccess,
-    deepSeekAttempted,
+    requester: collectorId,
+    provider: aiResult?.provider,
+    model: aiResult?.model,
+    attempts: aiResult?.attempts,
+    usage: aiResult?.usage,
+    cacheHit: aiResult?.cacheHit ?? false,
     sourceId: detectedSource?.id ?? "UNKNOWN",
     contentFilledCount: contentFilledFields.length,
     technicalFilledCount: technicalFilledFields.length,
     elapsedMs,
-    error: deepSeekError || undefined
+    error: aiError || undefined
   }));
 
   return Response.json({
@@ -205,6 +225,10 @@ export async function POST(request: Request) {
     aiSuccess,
     mode,
     model,
+    provider: aiResult?.provider ?? "",
+    attempts: aiResult?.attempts ?? [],
+    usage: aiResult?.usage ?? emptyUsage(),
+    cacheHit: aiResult?.cacheHit ?? false,
     values: safeValues,
     filledFields,
     contentFilledFields,
@@ -214,11 +238,55 @@ export async function POST(request: Request) {
   });
 
 }
-async function extractWithDeepSeek(input: { apiKey: string; url: string; finalUrl: string; requestedProjectCategory: string; detectedSource: string; metadata: ExtractValues; articleText: string; startedAt: number }) {
-  const model = process.env.DEEPSEEK_MODEL || "deepseek-v4-flash";
-  const baseUrl = trimTrailingSlash(process.env.DEEPSEEK_API_BASE_URL || "https://api.deepseek.com");
-  const configuredTimeoutMs = Number(process.env.DEEPSEEK_TIMEOUT_MS || 0) || DEEPSEEK_PRIMARY_TIMEOUT_MS;
-  const timeoutMs = clamp(configuredTimeoutMs, 12000, DEEPSEEK_PRIMARY_TIMEOUT_MS);
+type DeepSeekExtractionInput = { url: string; finalUrl: string; requestedProjectCategory: string; detectedSource: string; metadata: ExtractValues; articleText: string; startedAt: number };
+
+async function extractWithDeepSeekCached(input: DeepSeekExtractionInput) {
+  const cacheKey = [input.url, input.requestedProjectCategory, input.detectedSource].join("|");
+  const cached = extractionCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return { ...cached.result, attempts: [], usage: emptyUsage(), cacheHit: true };
+  if (cached) extractionCache.delete(cacheKey);
+
+  const activeRequest = inFlightExtractions.get(cacheKey);
+  if (activeRequest) return { ...(await activeRequest), attempts: [], usage: emptyUsage(), cacheHit: true };
+
+  const requestPromise = runDeepSeekExtraction(input)
+    .then((result) => {
+      extractionCache.set(cacheKey, { expiresAt: Date.now() + EXTRACTION_CACHE_TTL_MS, result });
+      return result;
+    })
+    .finally(() => inFlightExtractions.delete(cacheKey));
+  inFlightExtractions.set(cacheKey, requestPromise);
+  return requestPromise;
+}
+
+async function runDeepSeekExtraction(input: DeepSeekExtractionInput): Promise<AiExtractionResult> {
+  const attempts: AiAttempt[] = [];
+  const messages = buildExtractionMessages(input);
+  const deepSeekKey = process.env.DEEPSEEK_API_KEY;
+  if (!deepSeekKey) throw new Error("Chưa cấu hình DEEPSEEK_API_KEY.");
+  const deepSeekModel = process.env.DEEPSEEK_MODEL || "deepseek-v4-flash";
+  const deepSeekBaseUrl = trimTrailingSlash(process.env.DEEPSEEK_API_BASE_URL || "https://api.deepseek.com");
+  const deepSeekStartedAt = Date.now();
+  try {
+    const response = await requestAiChat({
+      provider: "deepseek",
+      apiKey: deepSeekKey,
+      baseUrl: deepSeekBaseUrl,
+      model: deepSeekModel,
+      messages,
+      timeoutMs: remainingAiBudget(input.startedAt, clamp(Number(process.env.DEEPSEEK_TIMEOUT_MS || DEEPSEEK_TIMEOUT_MS), 12000, DEEPSEEK_TIMEOUT_MS))
+    });
+    const values = tryParseModelValues(response.content);
+    if (!values || !hasRequiredExtractionFields(values)) throw new Error("DeepSeek trả JSON nhưng thiếu tiêu đề hoặc nội dung chính.");
+    attempts.push({ provider: "deepseek", model: deepSeekModel, ok: true, elapsedMs: response.elapsedMs, usage: response.usage });
+    return { provider: "deepseek", model: deepSeekModel, values, attempts, usage: sumUsage(attempts) };
+  } catch (error) {
+    attempts.push({ provider: "deepseek", model: deepSeekModel, ok: false, elapsedMs: Date.now() - deepSeekStartedAt, error: errorMessage(error) });
+    throw new Error(`DeepSeek lỗi: ${attempts[0]?.error || "không rõ"}`);
+  }
+}
+
+function buildExtractionMessages(input: DeepSeekExtractionInput) {
   const messages = [
     {
       role: "system",
@@ -226,96 +294,42 @@ async function extractWithDeepSeek(input: { apiKey: string; url: string; finalUr
     },
     { role: "user", content: buildDeepSeekPrompt(input) }
   ];
-  const contents: string[] = [];
-  const primaryContent = await requestDeepSeekChat({ apiKey: input.apiKey, baseUrl, model, messages, timeoutMs: remainingDeepSeekBudget(input.startedAt, timeoutMs) });
-  contents.push(primaryContent);
-  const primaryParsed = tryParseDeepSeekValues(primaryContent);
-  if (primaryParsed) return { model, values: primaryParsed };
-
-  const retryContent = await requestDeepSeekChat({
-    apiKey: input.apiKey,
-    baseUrl,
-    model,
-    messages: buildDeepSeekRetryMessages(input),
-    timeoutMs: remainingDeepSeekBudget(input.startedAt, DEEPSEEK_RETRY_TIMEOUT_MS)
-  });
-  contents.push(retryContent);
-  const retryParsed = tryParseDeepSeekValues(retryContent);
-  if (retryParsed) return { model, values: retryParsed };
-
-  const repairContent = await requestDeepSeekChat({
-    apiKey: input.apiKey,
-    baseUrl,
-    model,
-    timeoutMs: remainingDeepSeekBudget(input.startedAt, DEEPSEEK_REPAIR_TIMEOUT_MS),
-    messages: [
-      {
-        role: "system",
-        content: "Bạn chỉ sửa định dạng. Trả về đúng một JSON object hợp lệ, không markdown, không giải thích. Field không có dữ liệu để chuỗi rỗng."
-      },
-      {
-        role: "user",
-        content: `Chuyển nội dung sau thành JSON object hợp lệ cho các field: headline_raw, lead_raw, body_excerpt_raw, body_word_count, category_raw, subcategory_raw, publish_datetime_raw, publish_datetime_iso, updated_datetime_iso, author_raw, article_type, thumbnail_url, image_url, image_alt, image_caption, image_credit, paywall_flag, sponsored_flag.
-
-Nội dung cần sửa:
-${contents.join("\n\n---\n\n").slice(0, 9000)}`
-      }
-    ]
-  });
-  const repairParsed = tryParseDeepSeekValues(repairContent);
-  if (repairParsed) return { model, values: repairParsed };
-  throw new Error("DeepSeek trả dữ liệu chưa đúng định dạng JSON sau 3 lần thử.");
+  return messages;
 }
 
-async function requestDeepSeekChat(input: { apiKey: string; baseUrl: string; model: string; messages: Array<{ role: string; content: string }>; timeoutMs: number }) {
+async function requestAiChat(input: { provider: AiProvider; apiKey?: string; baseUrl: string; model: string; messages: Array<{ role: string; content: string }>; timeoutMs: number }) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), input.timeoutMs);
+  const startedAt = Date.now();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (input.apiKey) headers.Authorization = `Bearer ${input.apiKey}`;
   const response = await fetch(`${input.baseUrl}/chat/completions`, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${input.apiKey}`,
-      "Content-Type": "application/json"
-    },
+    headers,
     body: JSON.stringify({
       model: input.model,
       messages: input.messages,
       response_format: { type: "json_object" },
       temperature: 0,
-      max_tokens: Number(process.env.DEEPSEEK_MAX_TOKENS || 1600),
+      max_tokens: Number(process.env.DEEPSEEK_MAX_TOKENS || 1200),
       thinking: { type: "disabled" }
     }),
     signal: controller.signal
   }).catch((error) => {
-    if (error instanceof DOMException && error.name === "AbortError") throw new Error("DeepSeek phản hồi quá thời gian cấu hình.");
+    if (error instanceof DOMException && error.name === "AbortError") throw new Error(`${providerLabel(input.provider)} phản hồi quá thời gian.`);
     throw error;
   }).finally(() => clearTimeout(timeout));
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const detail = typeof payload?.error?.message === "string" ? payload.error.message : `DeepSeek HTTP ${response.status}`;
+    const detail = typeof payload?.error?.message === "string" ? payload.error.message : `${providerLabel(input.provider)} HTTP ${response.status}`;
     throw new Error(detail);
   }
-  return typeof payload?.choices?.[0]?.message?.content === "string" ? payload.choices[0].message.content : "{}";
-}
-
-function buildDeepSeekRetryMessages(input: { url: string; finalUrl: string; requestedProjectCategory: string; detectedSource: string; metadata: ExtractValues; articleText: string }) {
-  return [
-    {
-      role: "system",
-      content: "Bạn là bộ trích xuất metadata. Bắt buộc chỉ trả về một JSON object hợp lệ. Không markdown, không chú thích, không văn bản ngoài JSON."
-    },
-    {
-      role: "user",
-      content: `Trích xuất lại bài báo này. Field không thấy thì để chuỗi rỗng. author_raw không được là tên nguồn báo.
-URL: ${input.url}
-Final URL: ${input.finalUrl}
-Nguồn: ${input.detectedSource || ""}
-Category cố định: ${input.requestedProjectCategory || ""}
-Metadata: ${JSON.stringify(input.metadata).slice(0, 1800)}
-Nội dung: ${input.articleText.slice(0, 2500)}
-
-JSON keys bắt buộc: headline_raw, lead_raw, body_excerpt_raw, body_word_count, category_raw, subcategory_raw, publish_datetime_raw, publish_datetime_iso, updated_datetime_iso, author_raw, article_type, thumbnail_url, image_url, image_alt, image_caption, image_credit, paywall_flag, sponsored_flag.`
-    }
-  ];
+  const usage = normalizeUsage(payload?.usage);
+  return {
+    content: typeof payload?.choices?.[0]?.message?.content === "string" ? payload.choices[0].message.content : "{}",
+    usage,
+    elapsedMs: Date.now() - startedAt
+  };
 }
 function buildDeepSeekPrompt(input: { url: string; finalUrl: string; requestedProjectCategory: string; detectedSource: string; metadata: ExtractValues; articleText: string }) {
   return `Trích xuất thông tin bài báo tiếng Việt theo Data Collection Guideline.
@@ -447,7 +461,7 @@ function sanitizeAuthorRaw(value: string, detectedSource?: { id: string; name: s
   return isSourceName ? "" : author;
 }
 
-function tryParseDeepSeekValues(content: string) {
+function tryParseModelValues(content: string) {
   try {
     const parsed = normalizeModelFields(parseJsonObject(content));
     return Object.values(parsed).some((value) => value.trim()) ? parsed : null;
@@ -456,10 +470,57 @@ function tryParseDeepSeekValues(content: string) {
   }
 }
 
-function remainingDeepSeekBudget(startedAt: number, desiredMs: number) {
+function hasRequiredExtractionFields(values: ExtractValues) {
+  return Boolean(values.headline_raw && (values.lead_raw || values.body_excerpt_raw));
+}
+
+function normalizeUsage(value: unknown): AiUsage {
+  if (!value || typeof value !== "object") return emptyUsage();
+  const usage = value as Record<string, unknown>;
+  const promptTokens = numberValue(usage.prompt_tokens);
+  const completionTokens = numberValue(usage.completion_tokens);
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: numberValue(usage.total_tokens) || promptTokens + completionTokens
+  };
+}
+
+function sumUsage(attempts: AiAttempt[]) {
+  return attempts.reduce((total, attempt) => ({
+    promptTokens: total.promptTokens + (attempt.usage?.promptTokens ?? 0),
+    completionTokens: total.completionTokens + (attempt.usage?.completionTokens ?? 0),
+    totalTokens: total.totalTokens + (attempt.usage?.totalTokens ?? 0)
+  }), emptyUsage());
+}
+
+function emptyUsage(): AiUsage {
+  return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+}
+
+function numberValue(value: unknown) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function remainingAiBudget(startedAt: number, desiredMs: number) {
   const remainingMs = DEEPSEEK_TOTAL_BUDGET_MS - (Date.now() - startedAt);
-  if (remainingMs < 1500) throw new Error("DeepSeek chưa hoàn tất trong giới hạn xử lý hiện tại.");
+  if (remainingMs < 1500) throw new Error("AI chưa hoàn tất trong giới hạn xử lý hiện tại.");
   return Math.max(1000, Math.min(desiredMs, remainingMs));
+}
+
+function providerLabel(provider: AiProvider) {
+  return provider === "deepseek" ? "DeepSeek" : "AI";
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : "Lỗi không xác định";
+}
+
+function getProfileCode(fullName: string | null, email: string | null) {
+  const nameCode = fullName?.match(/^[A-Z]\d{2}/)?.[0];
+  const emailCode = email?.match(/^([a-z]\d{2})@/i)?.[1]?.toUpperCase();
+  return nameCode ?? emailCode ?? null;
 }
 
 function clamp(value: number, min: number, max: number) {

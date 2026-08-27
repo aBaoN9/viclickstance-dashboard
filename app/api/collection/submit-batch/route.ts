@@ -1,4 +1,4 @@
-﻿import { createHash } from "crypto";
+import { createHash } from "crypto";
 import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -128,14 +128,15 @@ export async function POST(request: Request) {
     .select("*", { count: "exact", head: true })
     .like("snapshot_name", `${snapshotPrefix}%`);
   if (snapshotCountError) return Response.json({ success: false, message: snapshotCountError.message }, { status: 500 });
+  const nextSnapshotName = snapshotName((snapshotCount ?? 0) + 1);
 
   const { data: snapshot, error: snapshotError } = await supabaseAdmin!
     .from("raw_snapshots")
     .insert({
-      snapshot_name: snapshotName((snapshotCount ?? 0) + 1),
-      raw_manifest_path: `03_Processed_Data/01_Input_Snapshots/${nextRunCode}/articles_raw_snapshot.csv`,
-      image_manifest_path: `03_Processed_Data/01_Input_Snapshots/${nextRunCode}/image_manifest_snapshot.csv`,
-      crawl_log_path: `03_Processed_Data/01_Input_Snapshots/${nextRunCode}/crawl_log_snapshot.csv`,
+      snapshot_name: nextSnapshotName,
+      raw_manifest_path: `03_Processed_Data/01_Input_Snapshots/${nextSnapshotName}/articles_raw_snapshot.csv`,
+      image_manifest_path: `03_Processed_Data/01_Input_Snapshots/${nextSnapshotName}/image_manifest_snapshot.csv`,
+      crawl_log_path: `03_Processed_Data/01_Input_Snapshots/${nextSnapshotName}/crawl_log_snapshot.csv`,
       article_count: rawIds.length,
       image_count: imageCount ?? 0,
       source_count: sourceCount,

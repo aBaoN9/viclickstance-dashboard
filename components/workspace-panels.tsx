@@ -310,6 +310,9 @@ type CollectionField = {
 
 type ExtractionNotice = {
   mode: string;
+  provider?: string;
+  model?: string;
+  cacheHit?: boolean;
   aiSuccess: boolean;
   filledFields: string[];
   technicalFilledFields: string[];
@@ -1782,7 +1785,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     try {
       const response = await fetch("/api/collection/extract", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
         signal: extractController.signal,
         body: JSON.stringify({ url: nextUrl, batchSourceId: selectedBatch.sourceId, projectCategory: manualFields.projectCategory || selectedBatch.category, collectorId: manualFields.collectorId || selectedBatch.assignee, crawlerVersion: manualFields.crawlerVersion })
       });
@@ -1814,6 +1817,9 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
       setAutoFilledFields(nextAutoFilledFields);
       setExtractNotice({
         mode: payload?.mode ?? (response.ok ? "safe-url-metadata" : "validation"),
+        provider: typeof payload?.provider === "string" ? payload.provider : "",
+        model: typeof payload?.model === "string" ? payload.model : "",
+        cacheHit: Boolean(payload?.cacheHit),
         aiSuccess: Boolean(payload?.aiSuccess),
         filledFields: nextAutoFilledFields,
         technicalFilledFields: Array.isArray(payload?.technicalFilledFields) ? payload.technicalFilledFields : [],
@@ -3171,12 +3177,12 @@ function CollectionBalanceChart({ title, items }: { title: string; items: Collec
 }
 
 function AiExtractionStatus({ seconds }: { seconds: number }) {
-  const stage = seconds < 12 ? "Đang tải bài báo" : seconds < 45 ? "DeepSeek đang đọc và trích xuất" : "Đang chờ DeepSeek hoàn tất";
+  const stage = seconds < 8 ? "Đang tải bài báo" : seconds < 48 ? "DeepSeek đang đọc và trích xuất" : "Đang chờ DeepSeek hoàn tất";
   const percent = Math.min(95, Math.max(12, Math.round((seconds / 60) * 100)));
   return <Card className="border-sky-100 bg-sky-50/70 p-4 shadow-none">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h3 className="text-sm font-black text-sky-900">DeepSeek đang hoạt động</h3>
+        <h3 className="text-sm font-black text-sky-900">Trích xuất AI đang hoạt động</h3>
         <p className="mt-1 text-xs font-semibold text-sky-700">{stage} · {seconds}s</p>
       </div>
       <Badge className="animate-pulse bg-white text-sky-700">AI running</Badge>
@@ -3188,7 +3194,8 @@ function AiExtractionStatus({ seconds }: { seconds: number }) {
 function ExtractionNoticeCard({ notice, groups }: { notice: ExtractionNotice; groups: Record<string, string[]> }) {
   const total = Object.values(groups).reduce((sum, fields) => sum + fields.length, 0);
   const succeeded = notice.aiSuccess && total > 0;
-  return <Card className={cn("p-4", succeeded ? "border-emerald-100 bg-emerald-50/70" : "border-amber-200 bg-amber-50/80")}><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className={cn("text-sm font-black", succeeded ? "text-emerald-800" : "text-amber-900")}>{succeeded ? `AI đã điền ${total} trường nội dung` : "AI chưa điền được nội dung bài"}</h3><p className={cn("mt-1 text-xs font-semibold", succeeded ? "text-emerald-700" : "text-amber-800")}>{succeeded ? `Nguồn: ${notice.mode} · ${notice.elapsedMs} ms. Bạn vẫn cần kiểm tra lại trước khi lưu.` : `Hệ thống chỉ giữ ${notice.technicalFilledFields.length} trường kỹ thuật an toàn như URL, thời gian và trạng thái request; các ô nội dung cần thử lại hoặc nhập tay.`}</p></div><Badge className={cn("bg-white", succeeded ? "text-emerald-700" : "text-amber-800")}>{succeeded ? "AI thành công" : "Cần kiểm tra"}</Badge></div>{succeeded ? <div className="mt-3 grid gap-2 md:grid-cols-3">{Object.entries(groups).map(([file, fields]) => <div key={file} className="rounded-xl bg-white/80 p-3"><b className="text-xs text-slate-900">{file}</b><p className="mt-1 text-[0.7rem] font-semibold leading-5 text-slate-500">{fields.length ? fields.join(", ") : "Chưa điền"}</p></div>)}</div> : null}{notice.warnings.length ? <div className="mt-3 grid gap-2">{notice.warnings.map((warning) => <p key={warning} className="rounded-xl bg-white/80 px-3 py-2 text-xs font-semibold text-amber-800 ring-1 ring-amber-100">{warning}</p>)}</div> : null}</Card>;
+  const providerText = notice.provider === "deepseek" ? "DeepSeek" : notice.mode;
+  return <Card className={cn("p-4", succeeded ? "border-emerald-100 bg-emerald-50/70" : "border-amber-200 bg-amber-50/80")}><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className={cn("text-sm font-black", succeeded ? "text-emerald-800" : "text-amber-900")}>{succeeded ? `AI đã điền ${total} trường nội dung` : "AI chưa điền được nội dung bài"}</h3><p className={cn("mt-1 text-xs font-semibold", succeeded ? "text-emerald-700" : "text-amber-800")}>{succeeded ? `Nguồn: ${providerText}${notice.cacheHit ? " · dùng kết quả đã có" : ""} · ${notice.elapsedMs} ms. Bạn vẫn cần kiểm tra lại trước khi lưu.` : `Hệ thống chỉ giữ ${notice.technicalFilledFields.length} trường kỹ thuật an toàn như URL, thời gian và trạng thái request; các ô nội dung cần thử lại hoặc nhập tay.`}</p></div><Badge className={cn("bg-white", succeeded ? "text-emerald-700" : "text-amber-800")}>{succeeded ? "AI thành công" : "Cần kiểm tra"}</Badge></div>{succeeded ? <div className="mt-3 grid gap-2 md:grid-cols-3">{Object.entries(groups).map(([file, fields]) => <div key={file} className="rounded-xl bg-white/80 p-3"><b className="text-xs text-slate-900">{file}</b><p className="mt-1 text-[0.7rem] font-semibold leading-5 text-slate-500">{fields.length ? fields.join(", ") : "Chưa điền"}</p></div>)}</div> : null}{notice.warnings.length ? <div className="mt-3 grid gap-2">{notice.warnings.map((warning) => <p key={warning} className="rounded-xl bg-white/80 px-3 py-2 text-xs font-semibold text-amber-800 ring-1 ring-amber-100">{warning}</p>)}</div> : null}</Card>;
 }
 
 function CollectionCsvPreview({ title, row }: { title: string; row: Record<string, string> }) {
@@ -4977,8 +4984,34 @@ type AssignmentBatchItem = {
     rangeEnd?: number;
     status: string;
     rawCount?: number;
+    storedRawCount?: number;
+    excludedRawCount?: number;
     lastSavedAt?: string | null;
     recentRaw?: Array<{ rawId: string; headline?: string | null; url?: string | null; createdAt?: string | null; collectorId?: string | null }>;
+  }>;
+  processingProgress?: Array<{
+    code: string;
+    plannedTarget: number;
+    runCount: number;
+    activeRuns: number;
+    submittedRuns: number;
+    input: number;
+    processed: number;
+    valid: number;
+    review: number;
+    rejected: number;
+    lastActivityAt?: string | null;
+    runs: Array<{
+      id: string;
+      code?: string | null;
+      collectionBatchId?: string | null;
+      status: string;
+      input: number;
+      processed: number;
+      valid: number;
+      review: number;
+      rejected: number;
+    }>;
   }>;
 };
 
@@ -5135,13 +5168,15 @@ function BatchCollectionProgress({ batch }: { batch: AssignmentBatchItem }) {
   });
   const totalTarget = collectionBatches.reduce((sum, item) => sum + Number(item.target ?? 0), 0);
   const totalSaved = collectionBatches.reduce((sum, item) => sum + Number(item.rawCount ?? 0), 0);
+  const totalStored = collectionBatches.reduce((sum, item) => sum + Number(item.storedRawCount ?? item.rawCount ?? 0), 0);
+  const totalExcluded = collectionBatches.reduce((sum, item) => sum + Number(item.excludedRawCount ?? 0), 0);
 
   return (
     <div className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-100">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <b className="text-sm text-slate-950">{"Tiến độ thu thập theo nhân sự"}</b>
-          <p className="mt-1 text-xs font-semibold text-slate-500">{totalSaved}/{totalTarget} {"bài"} {"·"} {collectionBatches.length} batch con</p>
+          <p className="mt-1 text-xs font-semibold text-slate-500">{totalSaved}/{totalTarget} {"bài đủ điều kiện"} {"·"} {totalStored} đã lưu {"·"} {totalExcluded} loại trừ</p>
         </div>
         <Badge className="bg-sky-50 text-sky-700">{"Dữ liệu thật"}</Badge>
       </div>
@@ -5163,7 +5198,7 @@ function BatchCollectionProgress({ batch }: { batch: AssignmentBatchItem }) {
                 <p className="mt-1 truncate text-[0.68rem] font-semibold text-slate-400">{"Lưu gần nhất"}: {row.lastSavedAt ? new Date(row.lastSavedAt).toLocaleString("vi-VN") : "chưa có"}</p>
               </summary>
               <div className="mt-3 grid gap-2">
-                {row.assigned.map((item) => <div key={item.id} className="rounded-lg bg-slate-50 p-2 text-[0.68rem] font-semibold text-slate-600"><div className="flex justify-between gap-2"><b className="truncate text-slate-900">{item.category}</b><span>{item.rawCount ?? 0}/{item.target}</span></div><p className="truncate text-slate-400">{item.id}</p></div>)}
+                {row.assigned.map((item) => <div key={item.id} className="rounded-lg bg-slate-50 p-2 text-[0.68rem] font-semibold text-slate-600"><div className="flex justify-between gap-2"><b className="truncate text-slate-900">{item.category}</b><span>{item.rawCount ?? 0}/{item.target}{item.excludedRawCount ? ` · ${item.excludedRawCount} loại` : ""}</span></div><p className="truncate text-slate-400">{item.id}</p></div>)}
                 {row.recentRaw.length ? <div className="rounded-lg bg-sky-50 p-2"><b className="text-[0.68rem] text-sky-800">{"Bài đã lưu gần đây"}</b><div className="mt-1 grid gap-1">{row.recentRaw.map((raw) => <a key={raw.rawId} href={raw.url ?? undefined} target="_blank" rel="noreferrer" className="truncate text-[0.68rem] font-semibold text-sky-700">{raw.rawId} {"·"} {raw.headline || raw.category}</a>)}</div></div> : null}
               </div>
             </details>
@@ -5175,6 +5210,74 @@ function BatchCollectionProgress({ batch }: { batch: AssignmentBatchItem }) {
   );
 }
 
+
+function BatchProcessingProgress({ batch }: { batch: AssignmentBatchItem }) {
+  const rows = batch.processingProgress ?? [];
+  const totalInput = rows.reduce((sum, row) => sum + row.input, 0);
+  const totalProcessed = rows.reduce((sum, row) => sum + row.processed, 0);
+  const totalRuns = rows.reduce((sum, row) => sum + row.runCount, 0);
+
+  const runStatusLabel = (status: string) => {
+    if (status === "PROCESSING") return "Đang xử lý";
+    if (status === "READY_FOR_ANNOTATION") return "Đã nộp";
+    if (status === "READY") return "Chưa khóa";
+    return status || "Chưa rõ";
+  };
+
+  return (
+    <div className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-100">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <b className="text-sm text-slate-950">Tiến độ xử lý theo nhân sự</b>
+          <p className="mt-1 text-xs font-semibold text-slate-500">{totalProcessed}/{totalInput} processed · {totalRuns} batch con đã được nhận</p>
+        </div>
+        <Badge className="bg-violet-50 text-violet-700">Dữ liệu thật</Badge>
+      </div>
+      <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+        {rows.map((row) => {
+          const progress = row.input > 0 ? Math.min(100, Math.round((row.processed / row.input) * 100)) : 0;
+          return (
+            <details key={row.code} className="rounded-xl bg-slate-50 p-3 open:bg-white open:ring-1 open:ring-violet-100">
+              <summary className="cursor-pointer list-none">
+                <div className="flex items-center justify-between gap-2">
+                  <b className="text-sm text-slate-950">{row.code}</b>
+                  <Badge className={progress >= 100 && row.input > 0 ? "bg-emerald-50 text-emerald-700" : row.processed > 0 ? "bg-violet-50 text-violet-700" : "bg-slate-100 text-slate-600"}>{row.processed}/{row.input}</Badge>
+                </div>
+                <Progress value={progress} className="mt-2 h-1.5" indicatorClassName={progress >= 100 ? "bg-emerald-500" : "bg-violet-500"} />
+                <div className="mt-2 grid grid-cols-3 gap-1 text-center text-[0.66rem] font-bold text-slate-500">
+                  <span>{row.runCount} đã nhận</span>
+                  <span>{row.activeRuns} đang làm</span>
+                  <span>{row.submittedRuns} đã nộp</span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  <Badge className="bg-emerald-50 text-emerald-700">VALID {row.valid}</Badge>
+                  <Badge className="bg-amber-50 text-amber-700">REVIEW {row.review}</Badge>
+                  <Badge className="bg-rose-50 text-rose-700">REJECTED {row.rejected}</Badge>
+                </div>
+                <p className="mt-2 truncate text-[0.68rem] font-semibold text-slate-400">Hoạt động gần nhất: {row.lastActivityAt ? new Date(row.lastActivityAt).toLocaleString("vi-VN") : "chưa có"}</p>
+                {row.plannedTarget > 0 ? <p className="mt-1 text-[0.65rem] font-semibold text-slate-400">Kế hoạch tham chiếu: {row.plannedTarget} mẫu</p> : null}
+              </summary>
+              <div className="mt-3 grid gap-2">
+                {row.runs.map((run) => (
+                  <div key={run.id} className="rounded-lg bg-slate-50 p-2 text-[0.68rem] font-semibold text-slate-600">
+                    <div className="flex items-center justify-between gap-2">
+                      <b className="truncate text-slate-900">{run.code || run.collectionBatchId || run.id}</b>
+                      <span>{run.processed}/{run.input}</span>
+                    </div>
+                    <p className="mt-1 truncate text-slate-400">{run.collectionBatchId || "Chưa có batch nguồn"} · {runStatusLabel(run.status)}</p>
+                    <p className="mt-1 text-slate-500">VALID {run.valid} · REVIEW {run.review} · REJECTED {run.rejected}</p>
+                  </div>
+                ))}
+                {!row.runs.length ? <div className="rounded-lg bg-slate-50 p-3 text-center text-[0.7rem] font-semibold text-slate-500">Chưa nhận batch xử lý nào.</div> : null}
+              </div>
+            </details>
+          );
+        })}
+      </div>
+      {!rows.length ? <div className="mt-3 rounded-xl bg-slate-50 p-4 text-center text-sm font-semibold text-slate-500">Chưa có nhân sự xử lý trong batch này.</div> : null}
+    </div>
+  );
+}
 
 function PersonnelPanel({ accessToken }: { accessToken?: string }) {
   const [members, setMembers] = useState<PersonnelApiMember[]>([]);
@@ -5487,7 +5590,7 @@ function PersonnelPanel({ accessToken }: { accessToken?: string }) {
             <div className="grid max-h-72 gap-2 overflow-auto pr-1">
               {visibleHistoryBatches.length ? visibleHistoryBatches.map((batch) => <button key={batch.id} onClick={() => { setSelectedHistoryId(batch.id); setShowHistory(true); }} className={cn("rounded-2xl p-3 text-left ring-1 transition", selectedHistory?.id === batch.id ? "border-l-4 border-primary bg-gradient-to-r from-rose-50 to-sky-50 ring-2 ring-primary/35 shadow-[0_14px_36px_rgba(229,9,20,.12)]" : "bg-white ring-slate-100 hover:bg-slate-50")}><div className="flex items-center justify-between gap-2"><b className="text-sm text-slate-950">{batch.code}</b><span className="flex items-center gap-2">{selectedHistory?.id === batch.id ? <Badge className="bg-primary text-white">{"Đang chọn"}</Badge> : null}<Badge className="bg-white text-slate-700">{batch.status}</Badge></span></div><p className="mt-1 text-xs font-semibold text-slate-500">{batch.target} {"mẫu"} {"·"} {monthBoundaryLabel(batch.monthStart, "start")}{"→"}{monthBoundaryLabel(batch.monthEnd, "end")} {"·"} deadline {batch.deadline}</p></button>) : <div className="rounded-2xl bg-slate-50 p-5 text-center text-sm font-semibold text-slate-500">{"Chưa có batch nào."}</div>}
             </div>
-            {selectedHistory ? <div className="rounded-2xl bg-slate-50 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><b className="text-slate-950">{selectedHistory.code}</b><p className="mt-1 text-xs font-semibold text-slate-500">{selectedHistory.sourceIds.join(", ")} {"·"} {selectedHistory.categoryCodes.length} category</p></div><div className="flex flex-wrap gap-2"><Button onClick={() => handleExportBatch(selectedHistory.id)} className="h-9 text-xs">{"Xuất thông tin batch"}</Button><Button onClick={() => handleDeleteBatch(selectedHistory)} disabled={deletingBatchId === selectedHistory.id} className="h-9 bg-white text-rose-600 ring-1 ring-rose-200 hover:bg-rose-50 text-xs">{deletingBatchId === selectedHistory.id ? "Đang xóa..." : "Xóa batch"}</Button><Button onClick={() => handleForceDeleteBatch(selectedHistory)} disabled={deletingBatchId === selectedHistory.id} className="h-9 bg-rose-600 text-white hover:bg-rose-700 text-xs">{"Xóa cưỡng bức"}</Button></div></div><div className="mt-3 grid gap-2">{["COLLECTION", "PROCESSING", "ANNOTATION"].map((stage) => <details key={stage} className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-100"><summary className="cursor-pointer text-sm font-black text-slate-950">{stageLabel(stage)}</summary><div className="mt-2 grid gap-2">{selectedHistory.assignments.filter((item) => item.stage === stage).map((item) => <div key={item.id} className="grid gap-1 rounded-xl bg-slate-50 p-2 text-xs font-semibold text-slate-600"><div className="flex justify-between"><b className="text-slate-900">{item.memberCode}</b><span>{item.target} {"mẫu"}</span></div><span>STT {item.rangeStart}{"→"}{item.rangeEnd}</span><span className="truncate text-slate-500">{item.folderPath}</span></div>)}</div></details>)}</div><div className="mt-3"><BatchCollectionProgress batch={selectedHistory} /></div><div className="mt-3"><BatchExpectedOutputs batchCode={selectedHistory.code} /></div></div> : null}
+            {selectedHistory ? <div className="rounded-2xl bg-slate-50 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><b className="text-slate-950">{selectedHistory.code}</b><p className="mt-1 text-xs font-semibold text-slate-500">{selectedHistory.sourceIds.join(", ")} {"·"} {selectedHistory.categoryCodes.length} category</p></div><div className="flex flex-wrap gap-2"><Button onClick={() => handleExportBatch(selectedHistory.id)} className="h-9 text-xs">{"Xuất thông tin batch"}</Button><Button onClick={() => handleDeleteBatch(selectedHistory)} disabled={deletingBatchId === selectedHistory.id} className="h-9 bg-white text-rose-600 ring-1 ring-rose-200 hover:bg-rose-50 text-xs">{deletingBatchId === selectedHistory.id ? "Đang xóa..." : "Xóa batch"}</Button><Button onClick={() => handleForceDeleteBatch(selectedHistory)} disabled={deletingBatchId === selectedHistory.id} className="h-9 bg-rose-600 text-white hover:bg-rose-700 text-xs">{"Xóa cưỡng bức"}</Button></div></div><div className="mt-3 grid gap-2">{["COLLECTION", "PROCESSING", "ANNOTATION"].map((stage) => <details key={stage} className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-100"><summary className="cursor-pointer text-sm font-black text-slate-950">{stageLabel(stage)}</summary><div className="mt-2 grid gap-2">{selectedHistory.assignments.filter((item) => item.stage === stage).map((item) => <div key={item.id} className="grid gap-1 rounded-xl bg-slate-50 p-2 text-xs font-semibold text-slate-600"><div className="flex justify-between"><b className="text-slate-900">{item.memberCode}</b><span>{item.target} {"mẫu"}</span></div><span>STT {item.rangeStart}{"→"}{item.rangeEnd}</span><span className="truncate text-slate-500">{item.folderPath}</span></div>)}</div></details>)}</div><div className="mt-3"><BatchCollectionProgress batch={selectedHistory} /></div><div className="mt-3"><BatchProcessingProgress batch={selectedHistory} /></div><div className="mt-3"><BatchExpectedOutputs batchCode={selectedHistory.code} /></div></div> : null}
           </CardContent>
         </Card> : null}
 

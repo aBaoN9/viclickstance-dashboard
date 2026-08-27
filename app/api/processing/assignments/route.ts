@@ -3,6 +3,75 @@ import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 const activeRunStatuses = ["READY", "PROCESSING", "REVIEW", "RUNNING", "READY_FOR_ANNOTATION"];
+const queryPageSize = 1000;
+const inFilterChunkSize = 100;
+
+function chunkValues<T>(values: T[], size = inFilterChunkSize) {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) chunks.push(values.slice(index, index + size));
+  return chunks;
+}
+
+async function getActiveRuns() {
+  const rows: any[] = [];
+  for (let from = 0; ; from += queryPageSize) {
+    const { data, error } = await supabaseAdmin!
+      .from("processing_runs")
+      .select("id, run_code, collection_batch_id, raw_snapshot_id, handoff_type, run_sequence, input_count, assigned_processor_code, status, started_at, run_note")
+      .in("status", activeRunStatuses)
+      .not("collection_batch_id", "is", null)
+      .order("started_at", { ascending: false })
+      .range(from, from + queryPageSize - 1);
+    if (error) throw new Error(error.message);
+    rows.push(...(data ?? []));
+    if (!data || data.length < queryPageSize) return rows;
+  }
+}
+
+async function getCollectionBatches(batchIds: string[]) {
+  const rows: any[] = [];
+  for (const batchIdChunk of chunkValues(batchIds)) {
+    const { data, error } = await supabaseAdmin!
+      .from("collection_batches")
+      .select("crawl_batch_id, project_batch_id, source_id, batch_month, project_category, assignee_code, target_count")
+      .in("crawl_batch_id", batchIdChunk);
+    if (error) throw new Error(error.message);
+    rows.push(...(data ?? []));
+  }
+  return rows;
+}
+
+async function getProjectBatches(projectBatchIds: string[]) {
+  const rows: any[] = [];
+  for (const projectBatchIdChunk of chunkValues(projectBatchIds)) {
+    const { data, error } = await supabaseAdmin!
+      .from("project_batches")
+      .select("id, project_batch_code, batch_title, target_count, source_ids, category_codes, month_start, month_end, deadline, status")
+      .in("id", projectBatchIdChunk);
+    if (error) throw new Error(error.message);
+    rows.push(...(data ?? []));
+  }
+  return rows;
+}
+
+async function getProcessedSampleStatuses(runIds: string[]) {
+  const rows: Array<{ processing_run_id: string; sample_id: string; overall_status: string }> = [];
+  for (const runIdChunk of chunkValues(runIds)) {
+    for (let from = 0; ; from += queryPageSize) {
+      const { data, error } = await supabaseAdmin!
+        .from("processed_samples")
+        .select("processing_run_id, sample_id, overall_status")
+        .in("processing_run_id", runIdChunk)
+        .order("processing_run_id")
+        .order("sample_id")
+        .range(from, from + queryPageSize - 1);
+      if (error) throw new Error(error.message);
+      rows.push(...(data ?? []));
+      if (!data || data.length < queryPageSize) break;
+    }
+  }
+  return rows;
+}
 
 
 async function getActiveProcessors() {
@@ -38,53 +107,52 @@ export async function GET(request: Request) {
   const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "PROCESSING_MEMBER"]);
   if ("response" in auth) return auth.response;
 
-  const [runsResult, activeProcessorsResult] = await Promise.all([
-    supabaseAdmin!
-      .from("processing_runs")
-      .select("id, run_code, collection_batch_id, raw_snapshot_id, handoff_type, run_sequence, input_count, assigned_processor_code, status, started_at, run_note")
-      .in("status", activeRunStatuses)
-      .not("collection_batch_id", "is", null)
-      .order("started_at", { ascending: false })
-      .limit(100),
-    getActiveProcessors()
-  ]);
-  const { data: runs, error } = runsResult;
-  const activeProcessors = activeProcessorsResult;
-  if (error) return Response.json({ success: false, message: error.message }, { status: 500 });
-
-  const allRuns = runs ?? [];
+  let allRuns: any[] = [];
+  let activeProcessors = [] as Awaited<ReturnType<typeof getActiveProcessors>>;
+  try {
+    [allRuns, activeProcessors] = await Promise.all([getActiveRuns(), getActiveProcessors()]);
+  } catch (error) {
+    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không tải được batch xử lý." }, { status: 500 });
+  }
   const profileCode = getProfileCode(auth.profile.full_name, auth.profile.email);
   const visibleRuns = auth.profile.role === "PROCESSING_MEMBER"
-    ? (runs ?? []).filter((run) => {
+    ? allRuns.filter((run) => {
       const assignee = (run.assigned_processor_code ?? "").toUpperCase();
       return assignee === profileCode || (!assignee && run.status === "READY");
     })
     : allRuns;
 
   const batchIds = [...new Set(visibleRuns.map((run) => run.collection_batch_id).filter(Boolean))];
-  const { data: batches, error: batchError } = batchIds.length ? await supabaseAdmin!
-    .from("collection_batches")
-    .select("crawl_batch_id, project_batch_id, source_id, batch_month, project_category, assignee_code, target_count")
-    .in("crawl_batch_id", batchIds) : { data: [], error: null };
-  if (batchError) return Response.json({ success: false, message: batchError.message }, { status: 500 });
+  let batches: any[] = [];
+  try {
+    batches = batchIds.length ? await getCollectionBatches(batchIds as string[]) : [];
+  } catch (error) {
+    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không tải được batch thu thập liên quan." }, { status: 500 });
+  }
 
-  const batchMap = new Map((batches ?? []).map((batch) => [batch.crawl_batch_id, batch]));
-  const projectBatchIds = [...new Set((batches ?? []).map((batch) => batch.project_batch_id).filter(Boolean))];
-  const { data: projectBatches, error: projectBatchError } = projectBatchIds.length ? await supabaseAdmin!
-    .from("project_batches")
-    .select("id, project_batch_code, batch_title, target_count, source_ids, category_codes, month_start, month_end, deadline, status")
-    .in("id", projectBatchIds) : { data: [], error: null };
-  if (projectBatchError) return Response.json({ success: false, message: projectBatchError.message }, { status: 500 });
-  const projectBatchMap = new Map((projectBatches ?? []).map((batch) => [batch.id, batch]));
-  const counts = await Promise.all(allRuns.map(async (run) => {
-    const [valid, review, rejected] = await Promise.all([
-      supabaseAdmin!.from("processed_samples").select("*", { count: "exact", head: true }).eq("processing_run_id", run.id).eq("overall_status", "VALID"),
-      supabaseAdmin!.from("processed_samples").select("*", { count: "exact", head: true }).eq("processing_run_id", run.id).eq("overall_status", "REVIEW"),
-      supabaseAdmin!.from("processed_samples").select("*", { count: "exact", head: true }).eq("processing_run_id", run.id).eq("overall_status", "REJECTED")
-    ]);
-    return { runId: run.id, valid: valid.count ?? 0, review: review.count ?? 0, rejected: rejected.count ?? 0 };
-  }));
-  const countMap = new Map(counts.map((item) => [item.runId, item]));
+  const batchMap = new Map(batches.map((batch) => [batch.crawl_batch_id, batch]));
+  const projectBatchIds = [...new Set(batches.map((batch) => batch.project_batch_id).filter(Boolean))];
+  let projectBatches: any[] = [];
+  try {
+    projectBatches = projectBatchIds.length ? await getProjectBatches(projectBatchIds as string[]) : [];
+  } catch (error) {
+    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không tải được batch lớn liên quan." }, { status: 500 });
+  }
+  const projectBatchMap = new Map(projectBatches.map((batch) => [batch.id, batch]));
+  let processedSampleStatuses: Array<{ processing_run_id: string; sample_id: string; overall_status: string }> = [];
+  try {
+    processedSampleStatuses = allRuns.length ? await getProcessedSampleStatuses(allRuns.map((run) => run.id)) : [];
+  } catch (error) {
+    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không tải được thống kê xử lý." }, { status: 500 });
+  }
+  const countMap = new Map<string, { runId: string; valid: number; review: number; rejected: number }>();
+  for (const sample of processedSampleStatuses) {
+    const counts = countMap.get(sample.processing_run_id) ?? { runId: sample.processing_run_id, valid: 0, review: 0, rejected: 0 };
+    if (sample.overall_status === "VALID") counts.valid += 1;
+    else if (sample.overall_status === "REVIEW") counts.review += 1;
+    else if (sample.overall_status === "REJECTED") counts.rejected += 1;
+    countMap.set(sample.processing_run_id, counts);
+  }
   const processorStats = processingMembers.filter((member) => member.availability === "Đang hoạt động").map((member) => {
     const memberRuns = allRuns.filter((run) => (run.assigned_processor_code ?? "").toUpperCase() === member.code);
     const valid = memberRuns.reduce((sum, run) => sum + (countMap.get(run.id)?.valid ?? 0), 0);
@@ -105,6 +173,8 @@ export async function GET(request: Request) {
 
   return Response.json({
     success: true,
+    totalActiveRuns: allRuns.length,
+    visibleRunCount: visibleRuns.length,
     processors: processingMembers.filter((member) => member.availability === "Đang hoạt động"),
     processorStats,
     assignments: visibleRuns.map((run) => {

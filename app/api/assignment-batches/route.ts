@@ -1,4 +1,4 @@
-﻿import { z } from "zod";
+import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { ensureAssignmentDriveManifest, ensureCollectionRawDriveStructure, findDriveFileByPath, isGoogleDriveConfigured, trashDriveFile, uploadDeletedBatchBackupToDrive } from "@/lib/google-drive";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -195,7 +195,21 @@ function csvEscape(value: unknown) {
   return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
-function toBatchResponse(batch: any, assignments: any[] = [], collectionBatches: any[] = [], rawByCollectionBatch = new Map<string, any[]>()) {
+function toBatchResponse(
+  batch: any,
+  assignments: any[] = [],
+  collectionBatches: any[] = [],
+  rawByCollectionBatch = new Map<string, any[]>(),
+  processingRuns: any[] = [],
+  processedByRun = new Map<string, any[]>()
+) {
+  const collectionBatchIds = new Set(collectionBatches.map((item) => item.crawl_batch_id));
+  const batchProcessingRuns = processingRuns.filter((run) => collectionBatchIds.has(run.collection_batch_id));
+  const processorCodes = Array.from(new Set([
+    ...assignments.filter((assignment) => assignment.stage === "PROCESSING").map((assignment) => assignment.member_code),
+    ...batchProcessingRuns.map((run) => run.assigned_processor_code)
+  ].filter(Boolean))).sort();
+
   return {
     id: batch.id,
     code: batch.project_batch_code,
@@ -221,21 +235,26 @@ function toBatchResponse(batch: any, assignments: any[] = [], collectionBatches:
       folderPath: assignment.folder_path,
       fileManifest: assignment.file_manifest
     })),
-    collectionBatches: collectionBatches.map((batch) => {
-      const rawRows = rawByCollectionBatch.get(batch.crawl_batch_id) ?? [];
+    collectionBatches: collectionBatches.map((collectionBatch) => {
+      const rawRows = rawByCollectionBatch.get(collectionBatch.crawl_batch_id) ?? [];
+      const excludedRawRows = rawRows.filter((raw) => raw.page_status !== "valid" || String(raw.collection_note ?? "").includes("DQ_EXCLUDED:OUT_OF_SCOPE_MONTH"));
+      const excludedRawIds = new Set(excludedRawRows.map((raw) => raw.raw_id));
+      const eligibleRawRows = rawRows.filter((raw) => !excludedRawIds.has(raw.raw_id));
       return {
-        id: batch.crawl_batch_id,
-        sourceId: batch.source_id,
-        month: batch.batch_month,
-        category: batch.project_category,
-        target: batch.target_count,
-        assignee: batch.assignee_code,
-        rangeStart: batch.range_start,
-        rangeEnd: batch.range_end,
-        status: batch.status,
-        rawCount: rawRows.length,
+        id: collectionBatch.crawl_batch_id,
+        sourceId: collectionBatch.source_id,
+        month: collectionBatch.batch_month,
+        category: collectionBatch.project_category,
+        target: collectionBatch.target_count,
+        assignee: collectionBatch.assignee_code,
+        rangeStart: collectionBatch.range_start,
+        rangeEnd: collectionBatch.range_end,
+        status: collectionBatch.status,
+        rawCount: eligibleRawRows.length,
+        storedRawCount: rawRows.length,
+        excludedRawCount: excludedRawRows.length,
         lastSavedAt: rawRows[0]?.created_at ?? null,
-        recentRaw: rawRows.slice(0, 3).map((raw) => ({
+        recentRaw: eligibleRawRows.slice(0, 3).map((raw) => ({
           rawId: raw.raw_id,
           headline: raw.headline_raw,
           url: raw.article_url,
@@ -243,10 +262,50 @@ function toBatchResponse(batch: any, assignments: any[] = [], collectionBatches:
           collectorId: raw.collector_id
         }))
       };
+    }),
+    processingProgress: processorCodes.map((code) => {
+      const runs = batchProcessingRuns.filter((run) => run.assigned_processor_code === code);
+      const samples = Array.from(new Map(
+        runs.flatMap((run) => processedByRun.get(run.id) ?? []).map((sample) => [sample.sample_id, sample])
+      ).values());
+      const plannedTarget = assignments
+        .filter((assignment) => assignment.stage === "PROCESSING" && assignment.member_code === code)
+        .reduce((sum, assignment) => sum + Number(assignment.target_count ?? 0), 0);
+      const lastActivityAt = [
+        ...samples.map((sample) => sample.created_at),
+        ...runs.map((run) => run.completed_at ?? run.started_at)
+      ].filter(Boolean).sort((left, right) => String(right).localeCompare(String(left)))[0] ?? null;
+
+      return {
+        code,
+        plannedTarget,
+        runCount: runs.length,
+        activeRuns: runs.filter((run) => run.status === "PROCESSING").length,
+        submittedRuns: runs.filter((run) => run.status === "READY_FOR_ANNOTATION").length,
+        input: runs.reduce((sum, run) => sum + Number(run.input_count ?? 0), 0),
+        processed: samples.length,
+        valid: samples.filter((sample) => sample.overall_status === "VALID").length,
+        review: samples.filter((sample) => sample.overall_status === "REVIEW").length,
+        rejected: samples.filter((sample) => sample.overall_status === "REJECTED").length,
+        lastActivityAt,
+        runs: runs.map((run) => {
+          const runSamples = processedByRun.get(run.id) ?? [];
+          return {
+            id: run.id,
+            code: run.run_code,
+            collectionBatchId: run.collection_batch_id,
+            status: run.status,
+            input: Number(run.input_count ?? 0),
+            processed: runSamples.length,
+            valid: runSamples.filter((sample) => sample.overall_status === "VALID").length,
+            review: runSamples.filter((sample) => sample.overall_status === "REVIEW").length,
+            rejected: runSamples.filter((sample) => sample.overall_status === "REJECTED").length
+          };
+        })
+      };
     })
   };
 }
-
 export async function GET(request: Request) {
   const auth = await requireApiProfile(request);
   if ("response" in auth) return auth.response;
@@ -289,7 +348,7 @@ export async function GET(request: Request) {
   const crawlBatchIds = (collectionBatches ?? []).map((batch: any) => batch.crawl_batch_id).filter(Boolean);
   const { data: rawArticles, error: rawError } = crawlBatchIds.length ? await supabaseAdmin!
     .from("raw_articles")
-    .select("raw_id, crawl_batch_id, collector_id, headline_raw, article_url, created_at")
+    .select("raw_id, crawl_batch_id, collector_id, headline_raw, article_url, page_status, collection_note, created_at")
     .in("crawl_batch_id", crawlBatchIds)
     .order("created_at", { ascending: false }) : { data: [], error: null };
   if (rawError) return Response.json({ success: false, message: rawError.message }, { status: 500 });
@@ -301,17 +360,38 @@ export async function GET(request: Request) {
     rawByCollectionBatch.set(raw.crawl_batch_id, rows);
   }
 
+  const { data: processingRuns, error: processingRunError } = crawlBatchIds.length ? await supabaseAdmin!
+    .from("processing_runs")
+    .select("id, run_code, collection_batch_id, assigned_processor_code, status, input_count, started_at, completed_at")
+    .in("collection_batch_id", crawlBatchIds) : { data: [], error: null };
+  if (processingRunError) return Response.json({ success: false, message: processingRunError.message }, { status: 500 });
+
+  const processingRunIds = (processingRuns ?? []).map((run: any) => run.id).filter(Boolean);
+  const { data: processedSamples, error: processedError } = processingRunIds.length ? await supabaseAdmin!
+    .from("processed_samples")
+    .select("sample_id, processing_run_id, overall_status, created_at")
+    .in("processing_run_id", processingRunIds) : { data: [], error: null };
+  if (processedError) return Response.json({ success: false, message: processedError.message }, { status: 500 });
+
+  const processedByRun = new Map<string, any[]>();
+  for (const sample of processedSamples ?? []) {
+    const rows = processedByRun.get(sample.processing_run_id) ?? [];
+    rows.push(sample);
+    processedByRun.set(sample.processing_run_id, rows);
+  }
+
   return Response.json({
     success: true,
     batches: visibleBatches.map((batch) => toBatchResponse(
       batch,
       (assignments ?? []).filter((assignment) => assignment.project_batch_id === batch.id),
       (collectionBatches ?? []).filter((collectionBatch: any) => collectionBatch.project_batch_id === batch.id),
-      rawByCollectionBatch
+      rawByCollectionBatch,
+      processingRuns ?? [],
+      processedByRun
     ))
   });
 }
-
 export async function POST(request: Request) {
   const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER"]);
   if ("response" in auth) return auth.response;

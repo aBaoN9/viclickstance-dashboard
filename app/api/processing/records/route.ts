@@ -141,11 +141,15 @@ export async function POST(request: Request) {
 
   const { data: raw, error: rawError } = await supabaseAdmin!
     .from("raw_articles")
-    .select("raw_id, source_id, source_name, source_domain, article_url, canonical_url, headline_raw, lead_raw, body_excerpt_raw, category_raw, subcategory_raw, project_category, publish_datetime_iso, updated_datetime_iso")
+    .select("raw_id, source_id, source_name, source_domain, article_url, canonical_url, headline_raw, lead_raw, body_excerpt_raw, category_raw, subcategory_raw, project_category, publish_datetime_iso, updated_datetime_iso, page_status, collection_note")
     .eq("raw_id", parsed.data.rawId)
     .maybeSingle();
   if (rawError) return Response.json({ success: false, message: rawError.message }, { status: 500 });
   if (!raw) return Response.json({ success: false, message: "Kh\u00f4ng t\u00ecm th\u1ea5y raw sample trong run." }, { status: 404 });
+  if (raw.page_status !== "valid") {
+    const excluded = String(raw.collection_note ?? "").includes("DQ_EXCLUDED:OUT_OF_SCOPE_MONTH");
+    return Response.json({ success: false, message: excluded ? "Raw này đã bị loại trừ vì bài không thuộc tháng được giao. Dữ liệu cũ chỉ được giữ để truy vết." : `Raw có page_status=${raw.page_status || "trống"}, không được xử lý tiếp.` }, { status: 409 });
+  }
   if (!raw.publish_datetime_iso) return Response.json({ success: false, message: "Raw sample thiếu publish_datetime_iso, cần trả về Thu thập." }, { status: 400 });
 
   const { data: images } = await supabaseAdmin!

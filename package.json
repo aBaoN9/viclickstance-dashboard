@@ -7,7 +7,14 @@
     "build": "next build",
     "start": "next start -p 18912",
     "typecheck": "tsc --noEmit",
-    "repair:drive-raw": "node scripts/repair-drive-raw.mjs"
+    "repair:drive-raw": "node scripts/repair-drive-raw.mjs",
+    "audit:guide-storage": "node scripts/guide-rounds-1-3.mjs --audit-only",
+    "backup:guide-storage": "node scripts/guide-rounds-1-3.mjs",
+    "repair:snapshot-paths": "node scripts/guide-rounds-1-3.mjs --repair-snapshots",
+    "audit:snapshot-lifecycle": "node scripts/guide-rounds-1-3.mjs --audit-snapshot-lifecycle",
+    "recover:snapshot-drive": "node scripts/guide-rounds-1-3.mjs --recover-snapshot-drive",
+    "audit:month-mismatch": "node scripts/guide-rounds-1-3.mjs --audit-month-mismatch",
+    "apply:month-exclusions": "node scripts/guide-rounds-1-3.mjs --apply-month-exclusions"
   },
   "dependencies": {
     "@hookform/resolvers": "latest",

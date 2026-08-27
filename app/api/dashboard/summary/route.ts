@@ -108,7 +108,7 @@ export async function GET(request: Request) {
   const rawFilter = overall ? undefined : { column: "crawl_batch_id", value: collectionIds };
   const runFilter = overall ? undefined : { column: "collection_batch_id", value: collectionIds };
   const [rawRows, processingRuns] = await Promise.all([
-    readRows("raw_articles", "raw_id, source_name, project_category, crawl_batch_id, drive_upload_status, created_at, html_file_name, image_file_name", "raw_id", errors, rawFilter),
+    readRows("raw_articles", "raw_id, source_name, project_category, crawl_batch_id, drive_upload_status, page_status, collection_note, created_at, html_file_name, image_file_name", "raw_id", errors, rawFilter),
     readRows("processing_runs", "id, collection_batch_id, status, input_count", "id", errors, runFilter)
   ]);
 
@@ -144,30 +144,41 @@ export async function GET(request: Request) {
     annotation: memberInfo("ANNOTATION_MEMBER")
   };
   const target = overall ? projectBatches.reduce((sum, batch) => sum + Number(batch.target_count ?? 0), 0) : Number(selectedBatch?.target_count ?? 0);
-  const validProcessed = processedRows.filter((row) => row.overall_status === "VALID");
+  const excludedRawRows = rawRows.filter((row) => row.page_status !== "valid" || String(row.collection_note ?? "").includes("DQ_EXCLUDED:OUT_OF_SCOPE_MONTH"));
+  const excludedRawIds = new Set(excludedRawRows.map((row) => row.raw_id));
+  const eligibleRawRows = rawRows.filter((row) => !excludedRawIds.has(row.raw_id));
+  const eligibleRawIds = new Set(eligibleRawRows.map((row) => row.raw_id));
+  const validProcessed = processedRows.filter((row) => row.overall_status === "VALID" && eligibleRawIds.has(row.raw_id));
+  const validSampleIds = new Set(validProcessed.map((row) => row.sample_id));
+  const eligibleAssignments = assignments.filter((row) => validSampleIds.has(row.sample_id));
+  const eligibleSubmissions = submissions.filter((row) => validSampleIds.has(row.sample_id));
+  const eligibleQcRows = qcRows.filter((row) => validSampleIds.has(row.sample_id));
+  const eligibleConflicts = conflicts.filter((row) => validSampleIds.has(row.sample_id));
+  const eligibleFinalRows = finalRows.filter((row) => validSampleIds.has(row.sample_id));
   const annotationTarget = validProcessed.reduce((sum, row) => sum + requiredAnnotators(row.sample_id), 0);
-  const annotatedSamples = uniqueCount(submissions, "sample_id");
-  const qcSamples = uniqueCount(qcRows, "sample_id");
-  const finalSamples = uniqueCount(finalRows, "sample_id");
-  const resolvedConflicts = conflicts.filter((row) => row.status === "RESOLVED").length;
+  const annotatedSamples = uniqueCount(eligibleSubmissions, "sample_id");
+  const qcSamples = uniqueCount(eligibleQcRows, "sample_id");
+  const finalSamples = uniqueCount(eligibleFinalRows, "sample_id");
+  const resolvedConflicts = eligibleConflicts.filter((row) => row.status === "RESOLVED").length;
   const rawByBatch = grouped(rawRows, "crawl_batch_id");
   const driveAudit = grouped(rawRows, "drive_upload_status");
   const driveSuccess = rawRows.filter((row) => row.drive_upload_status === "SUCCESS").length;
-  const validImages = images.filter((row) => String(row.download_status).toLowerCase() === "success").length;
+  const validImages = images.filter((row) => eligibleRawIds.has(row.raw_id) && String(row.download_status).toLowerCase() === "success").length;
+  const eligibleImages = images.filter((row) => eligibleRawIds.has(row.raw_id));
   const pipelineValues = [
     sourceCount.count >= DATASET_CONFIG.sourceCount && categoryCount.count >= DATASET_CONFIG.categoryCount ? 100 : 0,
-    percent(rawRows.length, target),
-    percent(processedRows.length, rawRows.length),
-    percent(submissions.length, annotationTarget),
+    percent(eligibleRawRows.length, target),
+    percent(validProcessed.length, eligibleRawRows.length),
+    percent(eligibleSubmissions.length, annotationTarget),
     percent(qcSamples, validProcessed.length),
-    percent(resolvedConflicts, conflicts.length),
+    percent(resolvedConflicts, eligibleConflicts.length),
     percent(finalSamples, validProcessed.length),
     overall && exportCount.count > 0 ? 100 : 0
   ];
   const labelRows = [
-    { name: "Clickbait", value: submissions.filter((row) => Number(row.clickbait_label) === 1).length, color: colors[0] },
-    { name: "Không clickbait", value: submissions.filter((row) => Number(row.clickbait_label) === 0).length, color: colors[1] }
-  ].filter((item) => item.value > 0).map((item) => ({ ...item, percent: submissions.length ? `${Math.round((item.value / submissions.length) * 1000) / 10}%` : "0%" }));
+    { name: "Clickbait", value: eligibleSubmissions.filter((row) => Number(row.clickbait_label) === 1).length, color: colors[0] },
+    { name: "Không clickbait", value: eligibleSubmissions.filter((row) => Number(row.clickbait_label) === 0).length, color: colors[1] }
+  ].filter((item) => item.value > 0).map((item) => ({ ...item, percent: eligibleSubmissions.length ? `${Math.round((item.value / eligibleSubmissions.length) * 1000) / 10}%` : "0%" }));
   const batch = selectedBatch ? {
     id: selectedBatch.id,
     code: selectedBatch.project_batch_code,
@@ -207,30 +218,32 @@ export async function GET(request: Request) {
         projectBatches: overall ? projectBatches.length : selectedBatch ? 1 : 0,
         collectionBatches: collectionBatches.length,
         rawArticles: rawRows.length,
+        eligibleRawArticles: eligibleRawRows.length,
+        excludedRawArticles: excludedRawRows.length,
         driveSuccess,
         processingRuns: processingRuns.length,
         processedSamples: processedRows.length,
         validProcessedSamples: validProcessed.length,
-        annotationAssignments: assignments.length,
-        annotationSubmissions: submissions.length,
+        annotationAssignments: eligibleAssignments.length,
+        annotationSubmissions: eligibleSubmissions.length,
         annotatedSamples,
         annotationTarget,
         qcReviews: qcSamples,
-        conflicts: conflicts.length,
+        conflicts: eligibleConflicts.length,
         resolvedConflicts,
         finalDatasetRecords: finalSamples,
         stageAssignments: stageAssignments.length
       },
-      coverage: percent(rawRows.length, target),
+      coverage: percent(eligibleRawRows.length, target),
       roleProgress: [
         {
           role: "COLLECTION_MEMBER",
           label: "Role 1 · Thu thập",
           members: roles.collection.total,
           activeMembers: roles.collection.active,
-          done: rawRows.length,
+          done: eligibleRawRows.length,
           target,
-          note: `${collectionBatches.length} batch con · Drive thành công ${driveSuccess}/${rawRows.length}`
+          note: `${rawRows.length} raw đã lưu · ${excludedRawRows.length} raw bị loại trừ`
         },
         {
           role: "PROCESSING_MEMBER",
@@ -238,7 +251,7 @@ export async function GET(request: Request) {
           members: roles.processing.total,
           activeMembers: roles.processing.active,
           done: processedRows.length,
-          target: rawRows.length,
+          target: eligibleRawRows.length,
           note: `${processingRuns.length} run · ${validProcessed.length} mẫu VALID`
         },
         {
@@ -246,20 +259,20 @@ export async function GET(request: Request) {
           label: "Role 3 · Gán nhãn",
           members: roles.annotation.total,
           activeMembers: roles.annotation.active,
-          done: submissions.length,
+          done: eligibleSubmissions.length,
           target: annotationTarget,
           note: `${annotatedSamples} mẫu đã có nhãn · chính sách 2–3 annotator/mẫu`
         }
       ],
       distributions: {
-        sources: distribution(rawRows, "source_name"),
-        categories: distribution(rawRows, "project_category"),
+        sources: distribution(eligibleRawRows, "source_name"),
+        categories: distribution(eligibleRawRows, "project_category"),
         labels: labelRows
       },
       imageQuality: {
         valid: validImages,
-        total: images.length,
-        percent: images.length ? Math.round((validImages / images.length) * 1000) / 10 : 0
+        total: eligibleImages.length,
+        percent: eligibleImages.length ? Math.round((validImages / eligibleImages.length) * 1000) / 10 : 0
       },
       driveAudit: Object.fromEntries(driveAudit.entries()),
       recentSamples: [...processedRows]

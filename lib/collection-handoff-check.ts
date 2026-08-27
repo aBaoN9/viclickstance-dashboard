@@ -1,4 +1,5 @@
-﻿import { auditDrivePaths, isGoogleDriveConfigured } from "@/lib/google-drive";
+import { auditDrivePaths, isGoogleDriveConfigured } from "@/lib/google-drive";
+import { isKnownLegacySourceIdentity, normalizeGuideUrl, publicationMonthInVietnam, rawIdIdentity } from "@/lib/collection-guide-validation";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
@@ -72,7 +73,7 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
 
   const { data: batch, error: batchError } = await supabaseAdmin
     .from("collection_batches")
-    .select("crawl_batch_id, source_id, project_category, target_count, status")
+    .select("crawl_batch_id, source_id, batch_month, project_category, target_count, status")
     .eq("crawl_batch_id", batchId)
     .maybeSingle();
   if (batchError) throw new Error(batchError.message);
@@ -90,6 +91,26 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
   const rawIdSet = new Set(rawIds);
   const issues: CollectionHandoffIssue[] = [];
   const target = Number(batch.target_count ?? 0);
+
+  const { data: submittedItems, error: submittedItemsError } = rawIds.length
+    ? await supabaseAdmin.from("processing_run_raw_items").select("raw_id").in("raw_id", rawIds)
+    : { data: [], error: null } as { data: any[]; error: null };
+  if (submittedItemsError) throw new Error(submittedItemsError.message);
+  const submittedRawIds = new Set((submittedItems ?? []).map((item) => String(item.raw_id)));
+
+  const { data: sourceRawRows, error: sourceRawError } = await supabaseAdmin
+    .from("raw_articles")
+    .select("raw_id, source_id, canonical_url, article_url")
+    .eq("source_id", batch.source_id);
+  if (sourceRawError) throw new Error(sourceRawError.message);
+  const sourceCanonicalGroups = new Map<string, string[]>();
+  for (const sourceRow of sourceRawRows ?? []) {
+    const canonical = normalizeGuideUrl(sourceRow.canonical_url || sourceRow.article_url).toLowerCase();
+    if (!canonical) continue;
+    const group = sourceCanonicalGroups.get(canonical) ?? [];
+    group.push(String(sourceRow.raw_id));
+    sourceCanonicalGroups.set(canonical, group);
+  }
 
   const { data: configuredSource, error: configuredSourceError } = await supabaseAdmin
     .from("official_sources")
@@ -118,11 +139,43 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
     const rawId = String(row.raw_id);
     const missing = requiredRawFields.filter((field) => !rawFieldPresent(row, field));
     if (missing.length) issues.push({ severity: "BLOCKER", code: "MISSING_REQUIRED_FIELDS", rawId, message: `Thiếu field bắt buộc: ${missing.join(", ")}.` });
-    if (row.page_status !== "valid") issues.push({ severity: "BLOCKER", code: "PAGE_NOT_VALID", rawId, message: `page_status hiện là ${row.page_status || "trống"}.` });
+    if (row.page_status !== "valid") {
+      const excludedOutOfScopeMonth = String(row.collection_note ?? "").includes("DQ_EXCLUDED:OUT_OF_SCOPE_MONTH");
+      issues.push({
+        severity: "BLOCKER",
+        code: excludedOutOfScopeMonth ? "OUT_OF_SCOPE_MONTH_EXCLUDED" : "PAGE_NOT_VALID",
+        rawId,
+        message: excludedOutOfScopeMonth ? "Raw đã bị loại trừ vì bài không thuộc tháng được giao; giữ lại để truy vết và chưa cần thu bù." : `page_status hiện là ${row.page_status || "trống"}.`
+      });
+    }
     if (!String(row.html_file_name ?? "").startsWith(rawId)) issues.push({ severity: "BLOCKER", code: "HTML_NAME_MISMATCH", rawId, message: "Tên HTML chưa dùng raw_id." });
     if (!String(row.image_file_name ?? "").startsWith(rawId)) issues.push({ severity: "BLOCKER", code: "IMAGE_NAME_MISMATCH", rawId, message: "Tên ảnh chưa dùng raw_id." });
     if (!isPresent(row.drive_html_path)) issues.push({ severity: "BLOCKER", code: "MISSING_HTML_PATH", rawId, message: "Thiếu đường dẫn HTML trong Drive." });
     if (row.drive_upload_status !== "SUCCESS") issues.push({ severity: "BLOCKER", code: "DRIVE_NOT_READY", rawId, message: row.drive_error ? `Drive chưa sẵn sàng: ${row.drive_error}` : `Drive status: ${row.drive_upload_status || "PENDING"}.` });
+
+    const submitted = submittedRawIds.has(rawId);
+    const rawIdentity = rawIdIdentity(rawId);
+    const publicationMonth = publicationMonthInVietnam(row.publish_datetime_iso ?? row.publish_datetime_raw);
+    const storedDriveMonth = monthFromDriveBasePath(driveBaseFromHtmlPath(row.drive_html_path));
+    if (!rawIdentity) {
+      issues.push({ severity: submitted ? "WARNING" : "BLOCKER", code: "RAW_ID_FORMAT_INVALID", rawId, message: "raw_id không đúng dạng VCS_SRCxx_YYYYMM_00000." });
+    } else {
+      if (rawIdentity.sourceId !== row.source_id) {
+        const legacy = isKnownLegacySourceIdentity(rawId, row.source_id);
+        issues.push({ severity: legacy || submitted ? "WARNING" : "BLOCKER", code: legacy ? "LEGACY_SOURCE_IDENTITY" : "RAW_ID_SOURCE_MISMATCH", rawId, message: legacy ? "raw_id SRC07 được giữ nguyên theo migration, metadata chính thức là SRC09." : `raw_id mang ${rawIdentity.sourceId} nhưng metadata là ${row.source_id}.` });
+      }
+      if (rawIdentity.month !== batch.batch_month) {
+        issues.push({ severity: submitted ? "WARNING" : "BLOCKER", code: "RAW_ID_MONTH_MISMATCH", rawId, message: `raw_id mang tháng ${rawIdentity.month}, batch yêu cầu ${batch.batch_month}.` });
+      }
+    }
+    if (!publicationMonth) {
+      issues.push({ severity: submitted ? "WARNING" : "BLOCKER", code: "PUBLISH_DATETIME_INVALID", rawId, message: "Không xác định được tháng xuất bản theo Asia/Ho_Chi_Minh." });
+    } else if (publicationMonth !== batch.batch_month) {
+      issues.push({ severity: submitted ? "WARNING" : "BLOCKER", code: "PUBLISH_MONTH_MISMATCH", rawId, message: `Bài xuất bản tháng ${publicationMonth}, batch yêu cầu ${batch.batch_month}.` });
+    }
+    if (storedDriveMonth && storedDriveMonth !== batch.batch_month) {
+      issues.push({ severity: submitted ? "WARNING" : "BLOCKER", code: "DRIVE_MONTH_MISMATCH", rawId, message: `Dữ liệu Drive đang nằm ở tháng ${storedDriveMonth}, batch yêu cầu ${batch.batch_month}.` });
+    }
   }
 
   const { data: imageRows, error: imageError } = rawIds.length
@@ -155,14 +208,19 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
     }
   }
 
-  const canonicalCounts = new Map<string, number>();
   for (const row of rows) {
-    const canonical = String(row.canonical_url ?? "").trim().toLowerCase();
-    if (canonical) canonicalCounts.set(canonical, (canonicalCounts.get(canonical) ?? 0) + 1);
-  }
-  for (const row of rows) {
-    const canonical = String(row.canonical_url ?? "").trim().toLowerCase();
-    if (canonical && (canonicalCounts.get(canonical) ?? 0) > 1) issues.push({ severity: "BLOCKER", code: "DUPLICATE_CANONICAL_IN_BATCH", rawId: String(row.raw_id), message: "Canonical URL bị trùng trong batch." });
+    const rawId = String(row.raw_id);
+    const canonical = normalizeGuideUrl(row.canonical_url || row.article_url).toLowerCase();
+    const duplicateRawIds = canonical ? sourceCanonicalGroups.get(canonical) ?? [] : [];
+    if (duplicateRawIds.length > 1) {
+      const otherRawIds = duplicateRawIds.filter((candidate) => candidate !== rawId);
+      issues.push({
+        severity: submittedRawIds.has(rawId) ? "WARNING" : "BLOCKER",
+        code: "DUPLICATE_CANONICAL_GLOBAL",
+        rawId,
+        message: `Canonical URL trùng với ${otherRawIds.slice(0, 3).join(", ")}.`
+      });
+    }
   }
 
   let driveAudit: CollectionHandoffCheck["driveAudit"] = undefined;

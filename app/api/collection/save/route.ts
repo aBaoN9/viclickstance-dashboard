@@ -1,6 +1,7 @@
 import { gzipSync } from "zlib";
 import { z } from "zod";
 import { isAppRole } from "@/lib/auth-roles";
+import { normalizeGuideUrl, publicationMonthInVietnam, rawIdIdentity } from "@/lib/collection-guide-validation";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { withRawDriveManifestLock } from "@/lib/drive-manifest-lock";
 import { isGoogleDriveConfigured, rawDriveBasePath, uploadCollectionRawToDrive } from "@/lib/google-drive";
@@ -142,7 +143,7 @@ export async function POST(request: Request) {
   try {
     const { data: existingBatch, error: existingBatchError } = await supabaseAdmin!
       .from("collection_batches")
-      .select("crawl_batch_id, source_id, project_category, status")
+      .select("crawl_batch_id, source_id, batch_month, project_category, status")
       .eq("crawl_batch_id", selectedBatch.id)
       .maybeSingle();
     if (existingBatchError) throw existingBatchError;
@@ -170,6 +171,58 @@ export async function POST(request: Request) {
       return Response.json({ success: false, code: "SOURCE_CATEGORY_NOT_ALLOWED", message: "Category này không nằm trong ma trận nguồn-category đã duyệt theo guide." }, { status: 409 });
     }
 
+    if (existingBatch && (existingBatch.source_id !== selectedBatch.sourceId || existingBatch.batch_month !== selectedBatch.month || existingBatch.project_category !== selectedBatch.category)) {
+      return Response.json({ success: false, code: "BATCH_CONFIG_MISMATCH", message: "Thông tin source/tháng/category không khớp batch đã giao. Hãy tải lại batch trước khi lưu." }, { status: 409 });
+    }
+
+    const sourceId = stringValue(article.source_id);
+    const sourceName = configuredSource.source_name;
+    const sourceDomain = configuredSource.source_domain;
+    const projectCategory = stringValue(article.project_category);
+    const crawlBatchId = stringValue(article.crawl_batch_id);
+    const publishDatetime = stringValue(article.publish_datetime_iso) || stringValue(article.publish_datetime_raw);
+    const publishMonth = publicationMonthInVietnam(publishDatetime);
+    const rawIdentity = rawIdIdentity(rawId);
+    const canonicalUrl = normalizeGuideUrl(article.canonical_url || article.article_url);
+
+    if (!rawIdentity) {
+      return Response.json({ success: false, code: "RAW_ID_FORMAT_INVALID", message: "raw_id không đúng dạng VCS_SRCxx_YYYYMM_00000." }, { status: 409 });
+    }
+    if (sourceId !== selectedBatch.sourceId || rawIdentity.sourceId !== selectedBatch.sourceId) {
+      return Response.json({ success: false, code: "RAW_ID_SOURCE_MISMATCH", message: `Source của raw_id và dữ liệu phải là ${selectedBatch.sourceId}.` }, { status: 409 });
+    }
+    if (!sourceMatchesGuide(sourceId, stringValue(article.source_domain))) {
+      return Response.json({ success: false, code: "ARTICLE_SOURCE_DOMAIN_MISMATCH", message: `Domain bài báo không khớp ${selectedBatch.sourceId} theo guide.` }, { status: 409 });
+    }
+    if (projectCategory !== selectedBatch.category) {
+      return Response.json({ success: false, code: "PROJECT_CATEGORY_MISMATCH", message: `project_category phải là ${selectedBatch.category} theo batch được giao.` }, { status: 409 });
+    }
+    if (crawlBatchId !== selectedBatch.id) {
+      return Response.json({ success: false, code: "CRAWL_BATCH_MISMATCH", message: "crawl_batch_id không khớp batch đang làm." }, { status: 409 });
+    }
+    if (rawIdentity.month !== selectedBatch.month) {
+      return Response.json({ success: false, code: "RAW_ID_MONTH_MISMATCH", message: `raw_id đang mang tháng ${rawIdentity.month}, batch yêu cầu ${selectedBatch.month}.` }, { status: 409 });
+    }
+    if (!publishMonth) {
+      return Response.json({ success: false, code: "PUBLISH_DATETIME_INVALID", message: "Ngày xuất bản không hợp lệ, chưa thể xác định tháng bài báo." }, { status: 409 });
+    }
+    if (publishMonth !== selectedBatch.month) {
+      return Response.json({ success: false, code: "PUBLISH_MONTH_MISMATCH", message: `Bài được xuất bản tháng ${publishMonth}, nhưng batch đang làm là ${selectedBatch.month}. Hãy chọn bài đúng tháng hoặc kiểm tra lại ngày xuất bản.` }, { status: 409 });
+    }
+    if (!canonicalUrl) {
+      return Response.json({ success: false, code: "CANONICAL_URL_MISSING", message: "Thiếu canonical URL của bài báo." }, { status: 409 });
+    }
+
+    const { data: sourceRawRows, error: sourceRawError } = await supabaseAdmin!
+      .from("raw_articles")
+      .select("raw_id, canonical_url, article_url")
+      .eq("source_id", sourceId);
+    if (sourceRawError) throw sourceRawError;
+    const canonicalKey = canonicalUrl.toLowerCase();
+    const duplicateRaw = (sourceRawRows ?? []).find((row) => normalizeGuideUrl(row.canonical_url || row.article_url).toLowerCase() === canonicalKey);
+    if (duplicateRaw) {
+      return Response.json({ success: false, code: "DUPLICATE_CANONICAL_URL", message: `URL này đã được lưu ở ${duplicateRaw.raw_id}. Không tạo raw trùng.` }, { status: 409 });
+    }
     const batchPayload = {
       crawl_batch_id: selectedBatch.id,
       source_id: selectedBatch.sourceId,
@@ -188,8 +241,6 @@ export async function POST(request: Request) {
       if (batchError) throw batchError;
     }
 
-    const sourceId = stringValue(article.source_id);
-    const sourceName = stringValue(article.source_name);
     const month = selectedBatch.month;
     const canonicalImageExtension = normalizeImageExtension(image.image_extension || stringValue(article.image_file_name).split(".").pop() || imageUpload?.mimeType?.split("/").pop());
     const canonicalImageFileName = `${rawId}.${canonicalImageExtension}`;
@@ -199,18 +250,18 @@ export async function POST(request: Request) {
       raw_id: rawId,
       source_id: sourceId,
       source_name: sourceName,
-      source_domain: stringValue(article.source_domain),
+      source_domain: sourceDomain,
       article_url: stringValue(article.article_url),
-      canonical_url: stringValue(article.canonical_url),
+      canonical_url: canonicalUrl,
       headline_raw: stringValue(article.headline_raw),
       lead_raw: stringValue(article.lead_raw),
       body_excerpt_raw: stringValue(article.body_excerpt_raw),
       body_word_count: intValue(article.body_word_count),
       category_raw: stringValue(article.category_raw),
       subcategory_raw: nullableString(article.subcategory_raw),
-      project_category: stringValue(article.project_category),
-      publish_datetime_raw: stringValue(article.publish_datetime_raw) || stringValue(article.publish_datetime_iso),
-      publish_datetime_iso: stringValue(article.publish_datetime_iso) || stringValue(article.publish_datetime_raw),
+      project_category: projectCategory,
+      publish_datetime_raw: stringValue(article.publish_datetime_raw) || publishDatetime,
+      publish_datetime_iso: publishDatetime,
       updated_datetime_iso: nullableString(article.updated_datetime_iso),
       timezone: stringValue(article.timezone) || "Asia/Ho_Chi_Minh",
       crawl_datetime_iso: stringValue(article.crawl_datetime_iso),
@@ -228,7 +279,7 @@ export async function POST(request: Request) {
       paywall_flag: intFlagValue(article.paywall_flag),
       sponsored_flag: intFlagValue(article.sponsored_flag),
       collector_id: stringValue(article.collector_id),
-      crawl_batch_id: stringValue(article.crawl_batch_id),
+      crawl_batch_id: crawlBatchId,
       collection_note: nullableString(article.collection_note),
       drive_html_path: `${driveBasePath}/html/${canonicalHtmlFileName}`,
       drive_metadata_path: `${driveBasePath}/metadata/articles_raw_${sourceId}_${month}.csv`,
