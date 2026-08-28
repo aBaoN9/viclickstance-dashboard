@@ -18,8 +18,10 @@ import { cn } from "@/lib/utils";
 
 type AuthUser = { id: string; email: string | null };
 type AuthStatus = "booting" | "checking" | "ready";
+type AuthProfilePayload = { user: AuthUser; profile: AuthProfile };
 
 const AUTH_TIMEOUT_MS = 8000;
+const SESSION_CHECK_INTERVAL_MS = 20_000;
 const MEMBER_MODE_STORAGE_KEY = "viclickstance_active_member_code";
 const ACTIVE_SECTION_STORAGE_KEY = "viclickstance_active_workspace_section";
 const SCROLL_STORAGE_KEY = "viclickstance_workspace_scroll";
@@ -67,7 +69,19 @@ function withTimeout<T>(promise: Promise<T>, message: string, timeoutMs = AUTH_T
   });
 }
 
-async function fetchAuthProfile(session: Session) {
+class AuthProfileError extends Error {
+  status: number;
+  code: string;
+
+  constructor(message: string, status = 0, code = "") {
+    super(message);
+    this.name = "AuthProfileError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function fetchAuthProfile(session: Session): Promise<AuthProfilePayload> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), AUTH_TIMEOUT_MS);
   try {
@@ -77,8 +91,10 @@ async function fetchAuthProfile(session: Session) {
       signal: controller.signal
     });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không đọc được profile/role.");
-    return payload as { user: AuthUser; profile: AuthProfile };
+    if (!response.ok || !payload?.success) {
+      throw new AuthProfileError(payload?.message || "Không đọc được profile/role.", response.status, String(payload?.code ?? ""));
+    }
+    return payload as AuthProfilePayload;
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new Error("Kiểm tra phiên đăng nhập quá lâu. Hãy tải lại trang hoặc đăng nhập lại.");
@@ -87,6 +103,19 @@ async function fetchAuthProfile(session: Session) {
   } finally {
     window.clearTimeout(timeout);
   }
+}
+
+async function registerActiveSession(session: Session) {
+  const response = await fetch("/api/auth/session/register", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${session.access_token}` },
+    cache: "no-store"
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.success) {
+    throw new AuthProfileError(payload?.message || "Không đăng ký được phiên đăng nhập.", response.status, String(payload?.code ?? ""));
+  }
+  return payload as { success: true; exempt: boolean; message: string };
 }
 
 export function WorkspaceShell() {
@@ -106,6 +135,8 @@ export function WorkspaceShell() {
   const authRequestRef = useRef(0);
   const sessionRef = useRef<Session | null>(null);
   const profileRef = useRef<AuthProfile | null>(null);
+  const explicitSignInRef = useRef(false);
+  const forcedSignOutMessageRef = useRef("");
   const activeMember = useMemo(() => getProjectMember(activeMemberCode), [activeMemberCode]);
   const signedInMember = useMemo(() => getProjectMember(authUser?.email?.split("@")[0]?.toUpperCase()), [authUser?.email]);
   const workspaceMember = profile?.role === "PROJECT_MANAGER" ? activeMember : signedInMember;
@@ -151,6 +182,34 @@ export function WorkspaceShell() {
     window.localStorage.setItem(MEMBER_MODE_STORAGE_KEY, activeMemberCode);
   }, [activeMemberCode, profile?.role]);
 
+  const clearAuthState = (message = "") => {
+    setSession(null);
+    setAuthUser(null);
+    setProfile(null);
+    setActiveMemberCode("MANAGER");
+    setAuthMessage(message);
+    setAuthStatus("ready");
+  };
+
+  const signOutReplacedSession = async (message: string) => {
+    forcedSignOutMessageRef.current = message;
+    authRequestRef.current += 1;
+    clearCollectionActiveStates();
+    await supabase?.auth.signOut({ scope: "local" });
+    clearAuthState(message);
+  };
+
+  const readProfileWithRefresh = async (nextSession: Session) => {
+    try {
+      return { session: nextSession, payload: await fetchAuthProfile(nextSession) };
+    } catch (error) {
+      if (!(error instanceof AuthProfileError) || error.status !== 401 || !supabase) throw error;
+      const { data, error: refreshError } = await supabase.auth.refreshSession();
+      if (refreshError || !data.session) throw error;
+      return { session: data.session, payload: await fetchAuthProfile(data.session) };
+    }
+  };
+
   const applySession = async (nextSession: Session | null, requestId = ++authRequestRef.current) => {
     const isCurrentRequest = () => requestId === authRequestRef.current;
     if (!isCurrentRequest()) return;
@@ -160,26 +219,32 @@ export function WorkspaceShell() {
     setAuthMessage("");
     if (!nextSession) {
       if (!isCurrentRequest()) return;
-      setAuthUser(null);
-      setProfile(null);
-      setActiveMemberCode("MANAGER");
-      setAuthStatus("ready");
+      clearAuthState(forcedSignOutMessageRef.current);
       return;
     }
     try {
-      const payload = await fetchAuthProfile(nextSession);
+      const result = await readProfileWithRefresh(nextSession);
       if (!isCurrentRequest()) return;
-      setAuthUser(payload.user);
-      setProfile(payload.profile);
-      setActiveMemberCode(payload.profile.role === "PROJECT_MANAGER" ? getStoredMemberMode() : "MANAGER");
+      setSession(result.session);
+      setAuthUser(result.payload.user);
+      setProfile(result.payload.profile);
+      setActiveMemberCode(result.payload.profile.role === "PROJECT_MANAGER" ? getStoredMemberMode() : "MANAGER");
       setAuthStatus("ready");
     } catch (error) {
       if (!isCurrentRequest()) return;
-      setSession(null);
-      setAuthUser({ id: nextSession.user.id, email: nextSession.user.email ?? null });
-      setProfile(null);
-      setAuthMessage(error instanceof Error ? error.message : "Không đọc được role của tài khoản.");
-      setAuthStatus("ready");
+      const message = error instanceof Error ? error.message : "Không đọc được role của tài khoản.";
+      if (error instanceof AuthProfileError && error.code === "SESSION_REPLACED") {
+        await signOutReplacedSession(message);
+        return;
+      }
+      if (hasLoadedProfile && (!(error instanceof AuthProfileError) || error.status === 0 || error.status >= 500)) {
+        setSession(sessionRef.current);
+        setAuthMessage("");
+        setAuthStatus("ready");
+        return;
+      }
+      forcedSignOutMessageRef.current = message;
+      clearAuthState(message);
       await supabase?.auth.signOut({ scope: "local" });
     }
   };
@@ -210,7 +275,8 @@ export function WorkspaceShell() {
         setAuthStatus("ready");
       }
     );
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === "SIGNED_IN" && explicitSignInRef.current) return;
       void syncSession(nextSession);
     });
 
@@ -219,6 +285,38 @@ export function WorkspaceShell() {
       listener.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!supabase || !session || !profile) return;
+    let isChecking = false;
+    const checkActiveSession = async () => {
+      if (isChecking || !sessionRef.current || !profileRef.current) return;
+      isChecking = true;
+      try {
+        const result = await readProfileWithRefresh(sessionRef.current);
+        setSession(result.session);
+        setAuthUser(result.payload.user);
+        setProfile(result.payload.profile);
+      } catch (error) {
+        if (error instanceof AuthProfileError && error.code === "SESSION_REPLACED") {
+          await signOutReplacedSession(error.message);
+        } else if (error instanceof AuthProfileError && error.status === 401) {
+          await signOutReplacedSession("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+        }
+      } finally {
+        isChecking = false;
+      }
+    };
+    const interval = window.setInterval(() => void checkActiveSession(), SESSION_CHECK_INTERVAL_MS);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") void checkActiveSession();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [profile?.id, session?.access_token]);
 
   useEffect(() => {
     if (!effectiveProfile || allowedSections.includes(activeSection)) return;
@@ -280,6 +378,8 @@ export function WorkspaceShell() {
     }
     setAuthStatus("booting");
     setAuthMessage("Đang đăng nhập...");
+    forcedSignOutMessageRef.current = "";
+    explicitSignInRef.current = true;
     setSession(null);
     setProfile(null);
     try {
@@ -292,16 +392,21 @@ export function WorkspaceShell() {
         setAuthStatus("ready");
         return;
       }
+      if (!data.session) throw new Error("Không nhận được phiên đăng nhập từ Supabase.");
+      await registerActiveSession(data.session);
       const requestId = ++authRequestRef.current;
       await applySession(data.session, requestId);
     } catch (error) {
-      setAuthMessage(error instanceof Error ? error.message : "Không đăng nhập được.");
-      setAuthStatus("ready");
+      await supabase.auth.signOut({ scope: "local" });
+      clearAuthState(error instanceof Error ? error.message : "Không đăng nhập được.");
+    } finally {
+      explicitSignInRef.current = false;
     }
   };
 
   const handleSignOut = async () => {
     authRequestRef.current += 1;
+    forcedSignOutMessageRef.current = "";
     clearCollectionActiveStates();
     await supabase?.auth.signOut();
     setSession(null);

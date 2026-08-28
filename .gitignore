@@ -15,6 +15,7 @@ _shot.js
 _responsive_next.js
 _reset_backups/
 .tmp_doc_extract/
+reports/
 
 *.png
 *.jpg

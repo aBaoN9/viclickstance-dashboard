@@ -634,6 +634,37 @@ export async function uploadProcessingBatchOutputsToDrive(input: ProcessingBatch
   return { basePath: "03_Processed_Data", files };
 }
 
+type AnnotationWorkspaceDriveInput = {
+  annotationBatchId: string;
+  annotatorCode: string;
+  assignmentRows: Record<string, unknown>[];
+  draftRows: Record<string, unknown>[];
+  submissionRows: Record<string, unknown>[];
+  decisionRows: Record<string, unknown>[];
+};
+
+export async function uploadAnnotationWorkspaceToDrive(input: AnnotationWorkspaceDriveInput) {
+  const batchSegment = safeDriveSegment(input.annotationBatchId) || "UNASSIGNED_BATCH";
+  const annotatorSegment = safeDriveSegment(input.annotatorCode) || "UNKNOWN_ANNOTATOR";
+  const basePath = `04_Annotation/${batchSegment}/${annotatorSegment}`;
+  const folder = await ensureDriveFolderPath(basePath);
+  const files = await Promise.all([
+    createOrUpdateTextFile(folder.id, "annotation_assignments.csv", recordsToCsv(input.assignmentRows, [
+      "assignment_id", "sample_id", "headline_annotation", "assigned_annotator_id", "annotation_batch_id", "status", "assigned_at", "due_at", "submitted_at", "note"
+    ])),
+    createOrUpdateTextFile(folder.id, "annotation_drafts.csv", recordsToCsv(input.draftRows, [
+      "assignment_id", "sample_id", "annotator_id", "clickbait_label", "HED", "BST", "ATT", "SLF", "FSD", "CGB", "EI", "clickbait_evidence", "strategy_evidence", "confidence", "needs_review", "annotation_note", "updated_at"
+    ])),
+    createOrUpdateTextFile(folder.id, "annotation_submissions.csv", recordsToCsv(input.submissionRows, [
+      "assignment_id", "sample_id", "annotator_id", "clickbait_label", "HED", "BST", "ATT", "SLF", "FSD", "CGB", "EI", "clickbait_evidence", "strategy_evidence", "confidence", "needs_review", "submitted_at", "status", "annotation_note"
+    ])),
+    createOrUpdateTextFile(folder.id, "annotation_decision_log.csv", recordsToCsv(input.decisionRows, [
+      "decision_id", "headline_example", "disputed_labels", "final_decision", "reason", "guideline_section", "decision_date", "approved_by", "created_at"
+    ]))
+  ]);
+  return { basePath, folder, files };
+}
+
 type FinalDatasetDriveInput = {
   version: string;
   records: Record<string, unknown>[];

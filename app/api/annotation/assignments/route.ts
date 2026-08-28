@@ -1,7 +1,11 @@
 ﻿import { z } from "zod";
+import { after } from "next/server";
+import { syncAnnotationDrive } from "@/lib/annotation-drive-sync";
 import { requireApiProfile } from "@/lib/api-auth";
 import { annotationMembers } from "@/lib/project-personnel";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+
+export const maxDuration = 60;
 
 const strategyKeys = ["HED", "BST", "ATT", "SLF", "FSD", "CGB", "EI"] as const;
 
@@ -350,6 +354,18 @@ function validateSubmission(payload: z.infer<typeof annotationPayloadSchema>, he
   return null;
 }
 
+function scheduleAnnotationDriveSync(assignmentId: string) {
+  after(async () => {
+    try {
+      const result = await syncAnnotationDrive({ assignmentId });
+      const failure = result.outcomes.find((item) => item.error);
+      if (failure) console.error("Annotation Drive sync failed:", failure);
+    } catch (error) {
+      console.error("Annotation Drive sync failed:", error);
+    }
+  });
+}
+
 export async function GET(request: Request) {
   const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "ANNOTATION_MEMBER"]);
   if ("response" in auth) return auth.response;
@@ -382,6 +398,7 @@ export async function POST(request: Request) {
       const actingProfile = isManagerView ? await resolveActingAnnotator(parsed.data.actingMemberCode) : null;
       const claimProfile = actingProfile ?? auth.profile;
       const assignmentId = await claimRandomAssignment(claimProfile.id, claimProfile.full_name);
+      scheduleAnnotationDriveSync(assignmentId);
       const actingMessage = actingProfile ? ` cho ${parsed.data.actingMemberCode?.toUpperCase()}` : "";
       return Response.json({ success: true, assignmentId, message: `Đã lấy một headline ngẫu nhiên${actingMessage}.` });
     }
@@ -393,6 +410,7 @@ export async function POST(request: Request) {
       const { error } = await supabaseAdmin!.from("annotation_drafts").upsert({ ...dbPayload, saved_at: new Date().toISOString() }, { onConflict: "assignment_id" });
       if (error) throw new Error(error.message);
       await supabaseAdmin!.from("annotation_assignments").update({ status: "IN_PROGRESS" }).eq("id", parsed.data.payload.assignmentId);
+      scheduleAnnotationDriveSync(parsed.data.payload.assignmentId!);
       return Response.json({ success: true, message: "Đã lưu nháp gán nhãn." });
     }
 
@@ -402,6 +420,7 @@ export async function POST(request: Request) {
     const { error } = await supabaseAdmin!.from("annotation_submissions").upsert({ ...dbPayload, submitted_at: new Date().toISOString() }, { onConflict: "assignment_id" });
     if (error) throw new Error(error.message);
     await supabaseAdmin!.from("annotation_assignments").update({ status: "SUBMITTED", submitted_at: new Date().toISOString() }).eq("id", parsed.data.payload.assignmentId);
+    scheduleAnnotationDriveSync(parsed.data.payload.assignmentId!);
     return Response.json({ success: true, message: parsed.data.payload.needsReview ? "Đã nộp nhãn và đưa vào hàng cần review." : "Đã nộp nhãn." });
   } catch (error) {
     return Response.json({ success: false, message: error instanceof Error ? error.message : "Không lưu được gán nhãn." }, { status: 500 });

@@ -113,7 +113,7 @@ const collectionExtractFields = [
   { file: "image_manifest.csv", field: "raw_id", note: "Liên kết với bài viết", mode: "batch" },
   { file: "image_manifest.csv", field: "image_url", note: "URL ảnh gốc", mode: "manual" },
   { file: "image_manifest.csv", field: "local_image_path", note: "Đường dẫn ảnh trong Drive", mode: "batch" },
-  { file: "image_manifest.csv", field: "image_extension", note: "jpg, jpeg, png hoặc webp", mode: "upload" },
+  { file: "image_manifest.csv", field: "image_extension", note: "jpg, jpeg, png, webp hoặc avif", mode: "upload" },
   { file: "image_manifest.csv", field: "mime_type", note: "MIME type thực tế", mode: "upload" },
   { file: "image_manifest.csv", field: "image_width", note: "Chiều rộng tối thiểu 300 px", mode: "upload" },
   { file: "image_manifest.csv", field: "image_height", note: "Chiều cao tối thiểu 200 px", mode: "upload" },
@@ -504,7 +504,7 @@ const articleFieldGroups: Array<{ title: string; hint: string; fields: Collectio
 const imageFieldGroups: Array<{ title: string; hint: string; fields: CollectionField[] }> = [
   { title: "Nguồn ảnh", hint: "Có thể lấy từ Firecrawl, og:image hoặc nhập tay.", fields: [
     { key: "imageUrl", label: "image_url", placeholder: "URL ảnh gốc" },
-    { key: "imageExtension", label: "image_extension", placeholder: "jpg/png/webp" },
+    { key: "imageExtension", label: "image_extension", placeholder: "jpg/png/webp/avif" },
     { key: "mimeType", label: "mime_type", placeholder: "image/jpeg" },
     { key: "downloadStatus", label: "download_status", placeholder: "success/review/failed" }
   ] },
@@ -1886,11 +1886,11 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     } catch {
       note = note + " Chưa tính được sha256.";
     }
-    const hasValidType = ["jpg", "jpeg", "png", "webp"].includes(extension) && selectedFile.type.startsWith("image/");
+    const hasValidType = ["jpg", "jpeg", "png", "webp", "avif"].includes(extension) && (!selectedFile.type || selectedFile.type.startsWith("image/"));
     const hasValidSize = selectedFile.size >= 10 * 1024;
     const hasValidDimensions = width >= 300 && height >= 200 && Math.min(width, height) >= 200;
-    const status = !hasValidType || !width || !height ? "failed" : hasValidSize && hasValidDimensions ? "success" : "review";
-    const statusNote = status === "success" ? "Ảnh đạt ngưỡng raw." : status === "review" ? "Ảnh nhỏ hơn ngưỡng hoặc dung lượng thấp; cần review." : note;
+    const status = !hasValidType ? "failed" : !width || !height ? "review" : hasValidSize && hasValidDimensions ? "success" : "review";
+    const statusNote = status === "success" ? "Ảnh đạt ngưỡng raw." : status === "review" ? width && height ? "Ảnh nhỏ hơn ngưỡng hoặc dung lượng thấp; cần review." : "Trình duyệt chưa đọc được kích thước ảnh; vẫn giữ file gốc để Role 2 kiểm tra." : note;
     setImageMeta({ name: selectedFile.name, size: selectedFile.size, type: selectedFile.type || "unknown", extension, width, height, status, note: statusNote });
     setManualFields((current) => ({
       ...current,
@@ -2628,7 +2628,7 @@ function LegacyCollectionPanel() {
   const selectedProjectCategory = manualFields.projectCategory || selectedBatch.category;
   const nextSequence = batchSequences[selectedBatch.id] ?? selectedBatch.nextSequence;
   const rawIdPreview = formatCollectionRawId(selectedBatch.sourceId, selectedBatch.month, nextSequence);
-  const imageExtension = imageMeta?.extension && ["jpg", "jpeg", "png", "webp"].includes(imageMeta.extension) ? imageMeta.extension : "jpg";
+  const imageExtension = imageMeta?.extension && ["jpg", "jpeg", "png", "webp", "avif"].includes(imageMeta.extension) ? imageMeta.extension : "jpg";
   const imageFileName = rawIdPreview + "." + imageExtension;
   const htmlFileName = rawIdPreview + ".html.gz";
   const localImagePath = "02_Raw_Data/" + selectedBatch.sourceId + "/" + selectedBatch.month + "/images/" + imageFileName;
@@ -2693,11 +2693,11 @@ function LegacyCollectionPanel() {
     } catch {
       note = "Không mở được ảnh; cần tải lại hoặc đánh dấu failed.";
     }
-    const hasValidType = ["jpg", "jpeg", "png", "webp"].includes(extension) && selectedFile.type.startsWith("image/");
+    const hasValidType = ["jpg", "jpeg", "png", "webp", "avif"].includes(extension) && (!selectedFile.type || selectedFile.type.startsWith("image/"));
     const hasValidSize = selectedFile.size >= 10 * 1024;
     const hasValidDimensions = width >= 300 && height >= 200 && Math.min(width, height) >= 200;
-    const status = !hasValidType || !width || !height ? "failed" : hasValidSize && hasValidDimensions ? "success" : "review";
-    const statusNote = status === "success" ? "Ảnh đạt ngưỡng raw." : status === "review" ? "Ảnh nhỏ hơn ngưỡng hoặc dung lượng thấp; cần review." : note;
+    const status = !hasValidType ? "failed" : !width || !height ? "review" : hasValidSize && hasValidDimensions ? "success" : "review";
+    const statusNote = status === "success" ? "Ảnh đạt ngưỡng raw." : status === "review" ? width && height ? "Ảnh nhỏ hơn ngưỡng hoặc dung lượng thấp; cần review." : "Trình duyệt chưa đọc được kích thước ảnh; vẫn giữ file gốc để Role 2 kiểm tra." : note;
     setImageMeta({ name: selectedFile.name, size: selectedFile.size, type: selectedFile.type || "unknown", extension, width, height, status, note: statusNote });
     setManualFields((current) => ({ ...current, downloadStatus: status }));
     setSaveMessage("");
@@ -3127,7 +3127,7 @@ function getCollectionValidationErrorsV2({ normalizedUrl, detectedSourceId, sele
   if (!image.local_image_path.trim()) errors.push("Thiếu local_image_path.");
   if (!image.download_status.trim()) errors.push("Thiếu download_status của ảnh.");
   if (image.download_status === "failed") errors.push("Ảnh đang failed; cần tải lại hoặc ghi rõ lý do loại.");
-  if (image.image_extension && !["jpg", "jpeg", "png", "webp"].includes(image.image_extension)) errors.push("Ảnh phải có định dạng jpg, jpeg, png hoặc webp.");
+  if (image.image_extension && !["jpg", "jpeg", "png", "webp", "avif"].includes(image.image_extension)) errors.push("Ảnh phải có định dạng jpg, jpeg, png, webp hoặc avif.");
   if (!log.request_id || !log.requested_url || !log.request_datetime) errors.push("crawl_log.csv thiếu request_id, requested_url hoặc request_datetime.");
   return errors;
 }

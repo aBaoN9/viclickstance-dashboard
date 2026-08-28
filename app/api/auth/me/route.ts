@@ -1,4 +1,5 @@
 import { appRoleLabels, isAppRole, type AuthProfile } from "@/lib/auth-roles";
+import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 function getBearerToken(request: Request) {
@@ -45,6 +46,8 @@ export async function GET(request: Request) {
   if (!profile.is_active) {
     return Response.json({ success: false, message: "Tài khoản này đang bị tắt quyền truy cập." }, { status: 403 });
   }
+
+  if (!isActiveUserSession(token, userData.user, profile.role)) return sessionReplacedResponse();
 
   return Response.json({
     success: true,

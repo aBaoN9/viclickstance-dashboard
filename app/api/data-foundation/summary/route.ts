@@ -1,3 +1,4 @@
+import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 const foundationTables = [
@@ -37,26 +38,13 @@ const foundationTables = [
   { table: "export_jobs", group: "final", label: "Export jobs" }
 ] as const;
 
-function getBearerToken(request: Request) {
-  const authorization = request.headers.get("authorization") ?? "";
-  const match = authorization.match(/^Bearer\s+(.+)$/i);
-  return match?.[1] ?? "";
-}
-
 export async function GET(request: Request) {
   if (!supabaseAdmin) {
     return Response.json({ success: false, message: "Server Supabase client is not configured." }, { status: 500 });
   }
 
-  const token = getBearerToken(request);
-  if (!token) {
-    return Response.json({ success: false, message: "Authentication is required." }, { status: 401 });
-  }
-
-  const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(token);
-  if (userError || !userData.user) {
-    return Response.json({ success: false, message: "Invalid or expired session." }, { status: 401 });
-  }
+  const auth = await requireApiProfile(request);
+  if ("response" in auth) return auth.response;
 
   const results = await Promise.all(foundationTables.map(async (item) => {
     const { count, error } = await supabaseAdmin!

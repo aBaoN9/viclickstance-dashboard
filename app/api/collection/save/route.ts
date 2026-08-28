@@ -1,6 +1,7 @@
 import { gzipSync } from "zlib";
 import { z } from "zod";
 import { isAppRole } from "@/lib/auth-roles";
+import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
 import { normalizeGuideUrl, publicationMonthInVietnam, rawIdIdentity } from "@/lib/collection-guide-validation";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { withRawDriveManifestLock } from "@/lib/drive-manifest-lock";
@@ -52,6 +53,10 @@ async function requireCollectionSaveRole(request: Request) {
 
   if (!profile || !profile.is_active || !isAppRole(profile.role) || !collectionSaveRoles.has(profile.role)) {
     return { response: Response.json({ success: false, message: "Tài khoản chưa có quyền lưu dữ liệu thu thập." }, { status: 403 }) };
+  }
+
+  if (!isActiveUserSession(token, userData.user, profile.role)) {
+    return { response: sessionReplacedResponse() };
   }
 
   return { userId: userData.user.id };
@@ -402,7 +407,7 @@ export async function POST(request: Request) {
 
 function normalizeImageExtension(value: unknown) {
   const extension = stringValue(value).replace(/^\./, "").toLowerCase();
-  return ["jpg", "jpeg", "png", "webp"].includes(extension) ? extension : "jpg";
+  return ["jpg", "jpeg", "png", "webp", "avif"].includes(extension) ? extension : "jpg";
 }
 function stringValue(value: unknown) {
   return typeof value === "string" ? value.trim() : typeof value === "number" || typeof value === "boolean" ? String(value) : "";

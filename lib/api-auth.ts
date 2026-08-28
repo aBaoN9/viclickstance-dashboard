@@ -1,4 +1,5 @@
 import { isAppRole, type AppRole } from "@/lib/auth-roles";
+import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export type ApiProfile = {
@@ -42,6 +43,10 @@ export async function requireApiProfile(request: Request, allowedRoles?: AppRole
 
   if (!profile || !profile.is_active || !isAppRole(profile.role)) {
     return { response: Response.json({ success: false, message: "T\u00e0i kho\u1ea3n ch\u01b0a \u0111\u01b0\u1ee3c c\u1ea5p quy\u1ec1n." }, { status: 403 }) };
+  }
+
+  if (!isActiveUserSession(token, userData.user, profile.role)) {
+    return { response: sessionReplacedResponse() };
   }
 
   if (allowedRoles?.length && !allowedRoles.includes(profile.role)) {
