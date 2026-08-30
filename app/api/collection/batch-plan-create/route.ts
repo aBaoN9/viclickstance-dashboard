@@ -1,10 +1,11 @@
 ﻿import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { OFFICIAL_SOURCE_ID_PATTERN, sourceCategoryAllowed } from "@/lib/viclickstance-schema";
 
 const planSchema = z.object({
   totalTarget: z.number().int().min(1).max(15000),
-  sources: z.array(z.string().regex(/^SRC(0[1-9]|10)$/)).min(1).max(10),
+  sources: z.array(z.string().regex(OFFICIAL_SOURCE_ID_PATTERN)).min(1).max(10),
   categories: z.array(z.string().min(1).max(64)).min(1).max(10),
   months: z.array(z.string().regex(/^\d{4}-\d{2}$/)).min(1).max(12),
   assignees: z.array(z.string().regex(/^C\d{2}$/i)).min(1).max(4),
@@ -96,7 +97,7 @@ export async function POST(request: Request) {
     return Response.json({ success: false, message: "Nguồn hoặc category đang chọn chưa hợp lệ." }, { status: 400 });
   }
 
-  const combinations = months.flatMap((month) => validSources.flatMap((sourceId) => validCategoryList.map((category) => ({ month, sourceId, category }))));
+  const combinations = months.flatMap((month) => validSources.flatMap((sourceId) => validCategoryList.filter((category) => sourceCategoryAllowed(sourceId, category)).map((category) => ({ month, sourceId, category }))));
   if (!combinations.length) {
     return Response.json({ success: false, message: "Không có tổ hợp batch nào để tạo." }, { status: 400 });
   }

@@ -35,6 +35,8 @@ export const DATASET_CONFIG = {
   }
 } as const;
 
+export const OFFICIAL_SOURCE_ID_PATTERN = /^SRC(0[1-9]|1[0-2])$/;
+
 export const DATASET_SCHEMA = {
   articlesRaw: ["raw_id", "source_id", "source_name", "source_domain", "article_url", "canonical_url", "headline_raw", "lead_raw", "body_excerpt_raw", "body_word_count", "category_raw", "subcategory_raw", "project_category", "publish_datetime_raw", "publish_datetime_iso", "updated_datetime_iso", "timezone", "crawl_datetime_iso", "author_raw", "article_type", "language", "thumbnail_url", "image_file_name", "image_alt", "image_caption", "image_credit", "html_file_name", "http_status", "page_status", "paywall_flag", "sponsored_flag", "collector_id", "crawl_batch_id", "collection_note"],
   imageManifest: ["raw_id", "image_url", "local_image_path", "image_extension", "mime_type", "image_width", "image_height", "file_size_bytes", "sha256", "download_status", "is_main_image", "is_placeholder", "image_note"],
@@ -69,17 +71,21 @@ export const VALID_SEED_EXAMPLE = {
 } as const;
 
 export const OFFICIAL_SOURCES = [
-  { id: "SRC01", name: "VnExpress", domain: "vnexpress.net", finalTarget: 800, group: "Báo chính thống" },
-  { id: "SRC02", name: "Tuổi Trẻ Online", domain: "tuoitre.vn", finalTarget: 800, group: "Báo chính thống" },
-  { id: "SRC03", name: "Thanh Niên", domain: "thanhnien.vn", finalTarget: 800, group: "Báo chính thống" },
-  { id: "SRC04", name: "Dân Trí", domain: "dantri.com.vn", finalTarget: 800, group: "Báo tổng hợp" },
-  { id: "SRC05", name: "VietNamNet", domain: "vietnamnet.vn", finalTarget: 800, group: "Báo tổng hợp" },
-  { id: "SRC06", name: "Znews", domain: "znews.vn", finalTarget: 800, group: "Báo đời sống" },
-  { id: "SRC07", name: "Soha", domain: "soha.vn", finalTarget: 800, group: "Báo tổng hợp/đời sống" },
-  { id: "SRC08", name: "24h", domain: "24h.com.vn", finalTarget: 800, group: "Tổng hợp/giải trí" },
-  { id: "SRC09", name: "Kenh14", domain: "kenh14.vn", finalTarget: 800, group: "Giải trí/đời sống" },
-  { id: "SRC10", name: "Nhân Dân", domain: "nhandan.vn", finalTarget: 800, group: "Báo chính thống" }
+  { id: "SRC01", name: "VnExpress", domain: "vnexpress.net", finalTarget: 800, group: "Báo chính thống", isActiveByDefault: true },
+  { id: "SRC02", name: "Tuổi Trẻ Online", domain: "tuoitre.vn", finalTarget: 800, group: "Báo chính thống", isActiveByDefault: true },
+  { id: "SRC03", name: "Thanh Niên", domain: "thanhnien.vn", finalTarget: 800, group: "Báo chính thống", isActiveByDefault: true },
+  { id: "SRC04", name: "Dân Trí", domain: "dantri.com.vn", finalTarget: 800, group: "Báo tổng hợp", isActiveByDefault: true },
+  { id: "SRC05", name: "VietNamNet", domain: "vietnamnet.vn", finalTarget: 800, group: "Báo tổng hợp", isActiveByDefault: true },
+  { id: "SRC06", name: "Znews", domain: "znews.vn", finalTarget: 800, group: "Nguồn lịch sử — tạm dừng", isActiveByDefault: false, replacedBy: "SRC11" },
+  { id: "SRC07", name: "Soha", domain: "soha.vn", finalTarget: 800, group: "Báo tổng hợp/đời sống", isActiveByDefault: true },
+  { id: "SRC08", name: "24h", domain: "24h.com.vn", finalTarget: 800, group: "Nguồn lịch sử — tạm dừng", isActiveByDefault: false, replacedBy: "SRC12" },
+  { id: "SRC09", name: "Kenh14", domain: "kenh14.vn", finalTarget: 800, group: "Giải trí/đời sống", isActiveByDefault: true },
+  { id: "SRC10", name: "Nhân Dân", domain: "nhandan.vn", finalTarget: 800, group: "Báo chính thống", isActiveByDefault: true },
+  { id: "SRC11", name: "Người Đưa Tin", domain: "nguoiduatin.vn", finalTarget: 800, group: "Nguồn dự phòng đã duyệt", isActiveByDefault: true, replaces: "SRC06" },
+  { id: "SRC12", name: "Báo Lao Động", domain: "laodong.vn", finalTarget: 800, group: "Nguồn dự phòng đã duyệt", isActiveByDefault: true, replaces: "SRC08" }
 ] as const;
+
+export const ACTIVE_COLLECTION_SOURCES = OFFICIAL_SOURCES.filter((source) => source.isActiveByDefault);
 
 export type OfficialSourceId = typeof OFFICIAL_SOURCES[number]["id"];
 
@@ -95,7 +101,9 @@ export const SOURCE_CATEGORY_MATRIX: Record<OfficialSourceId, readonly string[]>
   SRC07: ALL_PROJECT_CATEGORY_CODES,
   SRC08: ALL_PROJECT_CATEGORY_CODES,
   SRC09: ALL_PROJECT_CATEGORY_CODES,
-  SRC10: ALL_PROJECT_CATEGORY_CODES
+  SRC10: ALL_PROJECT_CATEGORY_CODES,
+  SRC11: ["NEWS_SOCIETY", "WORLD", "BUSINESS", "LAW", "EDUCATION", "HEALTH", "TECH_SCIENCE", "LIFESTYLE"],
+  SRC12: ALL_PROJECT_CATEGORY_CODES
 };
 
 export function officialSourceById(sourceId: string) {

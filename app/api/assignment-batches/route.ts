@@ -2,7 +2,7 @@ import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { ensureAssignmentDriveManifest, ensureCollectionRawDriveStructure, findDriveFileByPath, isGoogleDriveConfigured, trashDriveFile, uploadDeletedBatchBackupToDrive } from "@/lib/google-drive";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
+import { OFFICIAL_SOURCE_ID_PATTERN, officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
 type Stage = "COLLECTION" | "PROCESSING" | "ANNOTATION";
 
@@ -13,7 +13,7 @@ type MemberChoice = {
 
 const createBatchSchema = z.object({
   totalTarget: z.number().int().min(1).max(15000),
-  sourceIds: z.array(z.string().regex(/^SRC(0[1-9]|10)$/)).min(1).max(10),
+  sourceIds: z.array(z.string().regex(OFFICIAL_SOURCE_ID_PATTERN)).min(1).max(10),
   categoryCodes: z.array(z.string().min(1).max(64)).min(1).max(10),
   monthStart: z.string().regex(/^\d{4}-\d{2}$/),
   monthEnd: z.string().regex(/^\d{4}-\d{2}$/),
@@ -66,7 +66,7 @@ function rawSequenceKey(sourceId: string, month: string) {
 }
 
 function rawSequenceFromId(rawId: string) {
-  const match = rawId.match(/^VCS_(SRC(?:0[1-9]|10))_(\d{6})_(\d{5})$/);
+  const match = rawId.match(/^VCS_(SRC(?:0[1-9]|1[0-2]))_(\d{6})_(\d{5})$/);
   if (!match) return null;
   return { key: `${match[1]}:${match[2]}`, sequence: Number(match[3]) };
 }

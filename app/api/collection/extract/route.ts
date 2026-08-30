@@ -1,4 +1,5 @@
 import { requireApiProfile } from "@/lib/api-auth";
+import { fetchArticlePage } from "@/lib/article-page-fetch";
 import { OFFICIAL_SOURCES } from "@/lib/viclickstance-schema";
 
 export const runtime = "nodejs";
@@ -60,6 +61,8 @@ type ArticleSnapshot = {
   httpStatus: number;
   contentType: string;
   elapsedMs: number;
+  retryCount: number;
+  cookieChallengeHandled: boolean;
 };
 
 const extractionCache = new Map<string, { expiresAt: number; result: AiExtractionResult }>();
@@ -130,7 +133,7 @@ export async function POST(request: Request) {
     safeValues.sourceName = detectedSource.name;
     safeValues.sourceDomain = detectedSource.domain;
   } else {
-    warnings.push("Domain chưa khớp 10 nguồn chính thức, cần kiểm tra thủ công.");
+    warnings.push("Domain chưa khớp danh mục nguồn đã duyệt, cần kiểm tra thủ công.");
   }
 
   if (detectedSource && body.batchSourceId && detectedSource.id !== body.batchSourceId) {
@@ -152,6 +155,8 @@ export async function POST(request: Request) {
 
   try {
     snapshot = await fetchArticleSnapshot(normalizedUrl);
+    safeValues.retryCount = String(snapshot.retryCount);
+    if (snapshot.cookieChallengeHandled) warnings.push("Báo Lao Động yêu cầu cookie D1N; hệ thống đã tự tải lại trang thành công.");
     aiResult = await extractWithDeepSeekCached({
       url: normalizedUrl,
       finalUrl: snapshot.finalUrl,
@@ -442,38 +447,12 @@ ${input.articleText.slice(0, Number(process.env.DEEPSEEK_PROMPT_TEXT_CHARS || 35
 }
 
 async function fetchArticleSnapshot(url: string): Promise<ArticleSnapshot> {
-  const startedAt = Date.now();
-  const controller = new AbortController();
   const articleFetchTimeoutMs = Math.max(Number(process.env.ARTICLE_FETCH_TIMEOUT_MS || 0) || 15000, 15000);
-  const timeout = setTimeout(() => controller.abort(), articleFetchTimeoutMs);
-  try {
-    const response = await fetch(url, {
-      headers: {
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "vi,en-US;q=0.8,en;q=0.6",
-        "User-Agent": "Mozilla/5.0 (compatible; ViClickStanceAIExtract/0.1; +data-collection)"
-      },
-      redirect: "follow",
-      signal: controller.signal
-    });
-    const contentType = response.headers.get("content-type") ?? "";
-    const html = (await response.text()).slice(0, 250000);
-    if (!html.trim()) throw new Error("Trang không trả về HTML/text để trích xuất.");
-    return {
-      html,
-      text: htmlToReadableText(html),
-      metadata: extractHtmlMetadata(html),
-      finalUrl: response.url || url,
-      httpStatus: response.status,
-      contentType,
-      elapsedMs: Date.now() - startedAt
-    };
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") throw new Error("Tải bài báo quá thời gian cấu hình.");
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-  }
+  const page = await fetchArticlePage(url, {
+    timeoutMs: articleFetchTimeoutMs,
+    userAgent: "Mozilla/5.0 (compatible; ViClickStanceAIExtract/0.1; +data-collection)"
+  });
+  return { ...page, text: htmlToReadableText(page.html), metadata: extractHtmlMetadata(page.html) };
 }
 
 function normalizeArticleUrl(value: string) {

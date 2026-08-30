@@ -1,11 +1,12 @@
 ﻿import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { OFFICIAL_SOURCE_ID_PATTERN, sourceCategoryAllowed } from "@/lib/viclickstance-schema";
 
 const collectionBatchRoles = ["PROJECT_MANAGER", "STUDENT_LEADER"] as const;
 
 const createBatchSchema = z.object({
-  sourceId: z.string().regex(/^SRC(0[1-9]|10)$/),
+  sourceId: z.string().regex(OFFICIAL_SOURCE_ID_PATTERN),
   month: z.string().regex(/^\d{4}-\d{2}$/),
   category: z.string().min(1).max(64),
   target: z.number().int().min(1).max(500),
@@ -75,6 +76,9 @@ export async function POST(request: Request) {
   }
   if (!categoryResult.data) {
     return Response.json({ success: false, message: "Danh mục chuẩn không tồn tại." }, { status: 400 });
+  }
+  if (!sourceCategoryAllowed(sourceId, category)) {
+    return Response.json({ success: false, message: "Category này không nằm trong ma trận nguồn-category đã duyệt." }, { status: 400 });
   }
 
   const prefix = formatBatchPrefix(sourceId, month, category);

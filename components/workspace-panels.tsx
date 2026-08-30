@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { DashboardContent } from "@/components/dashboard-content";
-import { APP_ROLES, APP_STATUSES, DATASET_SCHEMA, LEAD_SCOPES, OFFICIAL_CATEGORIES, OFFICIAL_SOURCES, PROCESSING_VERSIONS, REJECTION_REASONS, SOURCE_OF_TRUTH, STORAGE_PATHS, STRATEGY_LABELS, WORKFLOW } from "@/lib/viclickstance-schema";
+import { ACTIVE_COLLECTION_SOURCES, APP_ROLES, APP_STATUSES, DATASET_SCHEMA, LEAD_SCOPES, OFFICIAL_CATEGORIES, OFFICIAL_SOURCES, PROCESSING_VERSIONS, REJECTION_REASONS, SOURCE_OF_TRUTH, STORAGE_PATHS, STRATEGY_LABELS, WORKFLOW } from "@/lib/viclickstance-schema";
 import { type AuthProfile } from "@/lib/auth-roles";
 import { annotationMembers, collectionMembers, processingMembers, projectMembers, type ProjectMember } from "@/lib/project-personnel";
 import { canonicalDatasetTables, dataFoundationPrinciples, driveLakeZones, scaleStorageEstimates, storageImplementationSteps, supabaseStorageBuckets, warehouseTableGroups } from "@/lib/data-warehouse-blueprint";
@@ -94,7 +94,7 @@ const collectionBatches = [
 
 const collectionExtractFields = [
   { file: "articles_raw.csv", field: "raw_id", note: "Tạo từ lô đã khóa: VCS_<SOURCE_ID>_<YYYYMM>_<SEQUENCE>", mode: "batch" },
-  { file: "articles_raw.csv", field: "source_id", note: "Mã nguồn SRC01–SRC10", mode: "batch" },
+  { file: "articles_raw.csv", field: "source_id", note: "Mã nguồn trong registry SRC01–SRC12", mode: "batch" },
   { file: "articles_raw.csv", field: "source_name", note: "Tên nguồn báo", mode: "auto" },
   { file: "articles_raw.csv", field: "source_domain", note: "Domain nguồn", mode: "auto" },
   { file: "articles_raw.csv", field: "article_url", note: "URL thu thập được", mode: "auto" },
@@ -651,7 +651,7 @@ const leadScopeProfiles: Record<LeadScope, RoleProfile> = {
     tone: "from-cyan-600 to-blue-500",
     metric: "3 batch raw cần review",
     assignments: [
-      { name: "Nguồn & quota", detail: "SRC01–SRC10 theo publish window", progress: 78, color: "bg-cyan-500" },
+      { name: "Nguồn & quota", detail: "10 nguồn hoạt động trong registry SRC01–SRC12", progress: 78, color: "bg-cyan-500" },
       { name: "Raw schema review", detail: "articles_raw/image_manifest/crawl_log", progress: 86, color: "bg-blue-500" },
       { name: "Collection blockers", detail: "URL chết, ảnh lỗi, sponsored/paywall", progress: 52, color: "bg-amber-500" }
     ],
@@ -1061,7 +1061,7 @@ export function ProjectTrackerRightPanel() {
 }
 
 function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?: string; profile?: AuthProfile; activeMember?: ProjectMember | null }) {
-  const fallbackSources = useMemo<CollectionSource[]>(() => OFFICIAL_SOURCES.map((source) => ({ id: source.id, name: source.name, domain: source.domain, finalTarget: source.finalTarget, isActive: true })), []);
+  const fallbackSources = useMemo<CollectionSource[]>(() => OFFICIAL_SOURCES.map((source) => ({ id: source.id, name: source.name, domain: source.domain, finalTarget: source.finalTarget, isActive: source.isActiveByDefault })), []);
   const fallbackCategories = useMemo<CollectionCategory[]>(() => OFFICIAL_CATEGORIES.map((category) => ({ code: category.code, name: category.name, note: category.note, isActive: true })), []);
   const fallbackBatches = useMemo<CollectionBatch[]>(() => collectionBatches.map((batch) => ({ ...batch })), []);
   const fallbackBatchSequences = useMemo(() => createCollectionSequenceMap(fallbackBatches), [fallbackBatches]);
@@ -2383,13 +2383,13 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
 
                 {isCollectionManagerView && collectionManagerView === "balance" && hasScopedBatch ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100"><div className="flex items-center justify-between gap-2"><div><p className="text-xs font-bold uppercase tracking-wide text-slate-400">{"Cân đối phân công"}</p><p className="mt-1 text-sm font-semibold text-slate-500">{"Tổng"} {collectionBalance.totalTarget} {"bài"} {"·"} {"đã lưu"} {collectionBalance.totalCollected} {"bài."}</p></div><Badge className="bg-sky-50 text-sky-700">{collectionBalance.batchCount} batch</Badge></div><CollectionBalanceList title={"Theo tháng"} items={collectionBalance.months} /><CollectionBalanceChart title="Theo source" items={collectionBalance.sources} /><CollectionBalanceChart title="Theo category" items={collectionBalance.categories} /></div> : null}
 
-                {!isCollectionManagerView && selectedBatchStarted && collectionView === "status" && hasScopedBatch ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-wide text-sky-600">{"Batch đang làm"}</p><p className="mt-1 text-xs font-semibold text-slate-500">{"Các giá trị source, category, collector_id và batch_id được cố định theo phân công."}</p></div><Badge className="bg-emerald-50 text-emerald-700">Supabase</Badge></div><div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5"><CollectionMetric label="Source" value={batchSource ? `${selectedBatch.sourceId} · ${batchSource.name}` : selectedBatch.sourceId} note={batchSource?.domain ?? "SRC01–SRC10"} /><CollectionMetric label="Month" value={selectedBatch.month} note={"Tháng xuất bản"} /><CollectionMetric label="Category" value={selectedBatch.category} note={batchCategory?.name ?? "Category chuẩn"} /><CollectionMetric label="Target" value={`${selectedBatch.target} bài`} note={`STT ${selectedBatch.rangeStart ?? 1}–${selectedBatch.rangeEnd ?? selectedBatch.target}`} /><CollectionMetric label="Collector" value={selectedBatch.assignee} note={selectedBatch.id} /></div><div className="grid gap-2 rounded-xl bg-slate-50 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-500"><span>{"Đã lưu"} {selectedBatchCollected}/{selectedBatch.target}</span><span>{"Còn"} {selectedBatchRemaining} {"bài"}</span></div><Progress value={selectedBatchProgress} className="h-2" indicatorClassName={selectedBatchProgress >= 100 ? "bg-emerald-500" : "bg-sky-500"} /></div><Badge className="bg-white text-slate-700">Next raw ID: {String(nextSequence).padStart(5, "0")}</Badge></div></div> : null}
+                {!isCollectionManagerView && selectedBatchStarted && collectionView === "status" && hasScopedBatch ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-wide text-sky-600">{"Batch đang làm"}</p><p className="mt-1 text-xs font-semibold text-slate-500">{"Các giá trị source, category, collector_id và batch_id được cố định theo phân công."}</p></div><Badge className="bg-emerald-50 text-emerald-700">Supabase</Badge></div><div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5"><CollectionMetric label="Source" value={batchSource ? `${selectedBatch.sourceId} · ${batchSource.name}` : selectedBatch.sourceId} note={batchSource?.domain ?? "Registry SRC01–SRC12"} /><CollectionMetric label="Month" value={selectedBatch.month} note={"Tháng xuất bản"} /><CollectionMetric label="Category" value={selectedBatch.category} note={batchCategory?.name ?? "Category chuẩn"} /><CollectionMetric label="Target" value={`${selectedBatch.target} bài`} note={`STT ${selectedBatch.rangeStart ?? 1}–${selectedBatch.rangeEnd ?? selectedBatch.target}`} /><CollectionMetric label="Collector" value={selectedBatch.assignee} note={selectedBatch.id} /></div><div className="grid gap-2 rounded-xl bg-slate-50 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-500"><span>{"Đã lưu"} {selectedBatchCollected}/{selectedBatch.target}</span><span>{"Còn"} {selectedBatchRemaining} {"bài"}</span></div><Progress value={selectedBatchProgress} className="h-2" indicatorClassName={selectedBatchProgress >= 100 ? "bg-emerald-500" : "bg-sky-500"} /></div><Badge className="bg-white text-slate-700">Next raw ID: {String(nextSequence).padStart(5, "0")}</Badge></div></div> : null}
 
                 {!isCollectionMemberView && !hasScopedBatch ? <Card className="p-4"><h3 className="text-base font-black text-slate-950">Chưa có batch được giao</h3><p className="mt-2 text-sm text-slate-600">Chưa có công việc được giao cho tài khoản này.</p></Card> : null}
 
             {!isCollectionManagerView && selectedBatchCanBrowse && collectionView === "info" ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100">
               <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-wide text-sky-600">{"Thông tin cố định"}</p><p className="mt-1 text-xs font-semibold text-slate-500">{"Các giá trị này khóa theo batch, không xóa khi xóa form."}</p></div><Badge className="bg-emerald-50 text-emerald-700">Supabase</Badge></div>
-              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5"><CollectionMetric label="source_id" value={batchSource ? `${selectedBatch.sourceId} · ${batchSource.name}` : selectedBatch.sourceId} note={batchSource?.domain ?? "SRC01–SRC10"} /><CollectionMetric label="month" value={selectedBatch.month} note={"Tháng xuất bản"} /><CollectionMetric label="category" value={selectedBatch.category} note={batchCategory?.name ?? "Category chuẩn"} /><CollectionMetric label="target" value={`${selectedBatch.target} bài`} note={`STT ${selectedBatch.rangeStart ?? 1}–${selectedBatch.rangeEnd ?? selectedBatch.target}`} /><CollectionMetric label="collector_id" value={selectedBatch.assignee} note={selectedBatch.id} /></div>
+              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5"><CollectionMetric label="source_id" value={batchSource ? `${selectedBatch.sourceId} · ${batchSource.name}` : selectedBatch.sourceId} note={batchSource?.domain ?? "Registry SRC01–SRC12"} /><CollectionMetric label="month" value={selectedBatch.month} note={"Tháng xuất bản"} /><CollectionMetric label="category" value={selectedBatch.category} note={batchCategory?.name ?? "Category chuẩn"} /><CollectionMetric label="target" value={`${selectedBatch.target} bài`} note={`STT ${selectedBatch.rangeStart ?? 1}–${selectedBatch.rangeEnd ?? selectedBatch.target}`} /><CollectionMetric label="collector_id" value={selectedBatch.assignee} note={selectedBatch.id} /></div>
               {selectedBatchGuideBlocked ? <div className="rounded-xl bg-amber-50 p-3 text-xs font-bold text-amber-800 ring-1 ring-amber-200"><span className="block">{batchSource?.isActive === false ? "Nguồn đang tạm dừng theo quyết định PM." : "Batch đang tạm khóa để sửa danh mục nguồn theo guide."}</span><span className="mt-1 block font-semibold">{batchSource?.isActive === false ? "Không thu thập thêm ở nguồn này; dữ liệu cũ vẫn được giữ nguyên và PM vẫn có thể xem." : <>Supabase đang ghi {batchSource?.name ?? selectedBatch.sourceId} ({batchSource?.domain ?? "--"}); guide yêu cầu {batchSource?.expectedName ?? selectedBatch.sourceId} ({batchSource?.expectedDomain ?? "--"}). Không xóa dữ liệu đã lưu.</>}</span></div> : batchSource ? <div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`https://${batchSource.domain}`, "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"><ExternalLink className="mr-1 h-3.5 w-3.5" />Mở nguồn</Button><Button onClick={() => window.open(sourceArticleSearchUrl(batchSource.domain, selectedBatch.month, batchCategory?.name ?? selectedBatch.category), "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50"><Globe2 className="mr-1 h-3.5 w-3.5" />Tìm bài đúng tháng/category</Button></div> : null}
               <div className="grid gap-2 rounded-xl bg-slate-50 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-500"><span>{"Đã lưu"} {selectedBatchCollected}/{selectedBatch.target}</span><span>{selectedBatchSent ? "Đã gửi xử lý" : <> {"Còn"} {selectedBatchRemaining} {"bài"}</>}</span></div><Progress value={selectedBatchProgress} className="h-2" indicatorClassName={selectedBatchSent ? "bg-emerald-500" : selectedBatchProgress >= 100 ? "bg-emerald-500" : "bg-sky-500"} /></div>{selectedBatchSent ? <Badge className="bg-emerald-600 px-4 py-2 text-white">{"Đã gửi sang xử lý"}</Badge> : <Button onClick={handleBeginCollection} disabled={selectedBatchGuideBlocked} className="h-9 px-4 text-xs">{selectedBatchGuideBlocked ? "Batch đang tạm khóa" : "Bắt đầu thu thập"}</Button>}</div>
             </div> : null}
@@ -2969,7 +2969,7 @@ function mergeCollectionSequenceMap(current: Record<string, number>, batches: Co
 }
 
 function createSuggestedCollectionBatches(sources: CollectionSource[], categories: CollectionCategory[], assigneeCodes: string[] = collectionMembers.map((member) => member.code)) {
-  const sourceList = sources.length ? sources : OFFICIAL_SOURCES.map((source) => ({ id: source.id, name: source.name, domain: source.domain, finalTarget: source.finalTarget, isActive: true }));
+  const sourceList = sources.length ? sources : ACTIVE_COLLECTION_SOURCES.map((source) => ({ id: source.id, name: source.name, domain: source.domain, finalTarget: source.finalTarget, isActive: true }));
   const categoryList = categories.length ? categories : OFFICIAL_CATEGORIES.map((category) => ({ code: category.code, name: category.name, note: category.note, isActive: true }));
   const activeAssignees = assigneeCodes.length ? assigneeCodes : ["C01"];
   return sourceList.slice(0, 4).map((source, index) => {
@@ -3114,7 +3114,7 @@ function getCollectionValidationErrorsV2({ normalizedUrl, detectedSourceId, sele
     if (parsed.pathname === "" || parsed.pathname === "/") errors.push("Không được lưu trang chủ; cần URL bài viết riêng.");
     if (/\/(tag|tags|search|tim-kiem|category|chuyen-muc)(\/|$)/i.test(parsed.pathname)) errors.push("Không được lưu trang tag, tìm kiếm hoặc category.");
   }
-  if (!detectedSourceId) errors.push("Domain chưa thuộc 10 nguồn chính thức.");
+  if (!detectedSourceId) errors.push("Domain chưa thuộc danh mục nguồn đã duyệt.");
   if (detectedSourceId && detectedSourceId !== selectedBatchSourceId) errors.push("URL không thuộc source của lô đang chọn; hãy đổi lô hoặc đổi URL.");
   if (!article.canonical_url) errors.push("Thiếu canonical_url.");
   if (article.canonical_url && savedSamples.some((sample) => sample.canonicalUrl === article.canonical_url)) errors.push("canonical_url bị trùng trong lô lưu gần đây.");
@@ -3290,7 +3290,7 @@ function getCollectionValidationErrors({ normalizedUrl, detectedSourceId, select
     if (parsed.pathname === "" || parsed.pathname === "/") errors.push("Không được lưu trang chủ; cần URL bài viết riêng.");
     if (/\/(tag|tags|search|tim-kiem|category|chuyen-muc)(\/|$)/i.test(parsed.pathname)) errors.push("Không được lưu trang tag, tìm kiếm hoặc category.");
   }
-  if (!detectedSourceId) errors.push("Domain chưa thuộc 10 nguồn chính thức.");
+  if (!detectedSourceId) errors.push("Domain chưa thuộc danh mục nguồn đã duyệt.");
   if (detectedSourceId && detectedSourceId !== selectedBatchSourceId) errors.push("URL không thuộc source của lô đang chọn; hãy đổi lô hoặc đổi URL.");
   if (!manualFields.headlineRaw.trim()) errors.push("Thiếu headline_raw.");
   if (!manualFields.leadRaw.trim()) errors.push("Thiếu lead_raw.");
@@ -4530,7 +4530,7 @@ function SchemaPanel() {
 }
 
 function SourcePlanPanel() {
-  const totalTarget = OFFICIAL_SOURCES.reduce((sum, source) => sum + source.finalTarget, 0);
+  const totalTarget = ACTIVE_COLLECTION_SOURCES.reduce((sum, source) => sum + source.finalTarget, 0);
 
   return (
     <>
@@ -4539,15 +4539,15 @@ function SourcePlanPanel() {
         <Card className="overflow-hidden">
           <CardHeader className="items-center">
             <div>
-              <CardTitle>10 nguồn chính thức</CardTitle>
-              <p className="mt-1 text-xs font-medium text-slate-500">Bấm vào từng nguồn để mở trang chủ. Số đã lưu sẽ được đếm tự động từ dữ liệu raw khi kết nối kho.</p>
+              <CardTitle>10 nguồn hoạt động · 2 nguồn lịch sử</CardTitle>
+              <p className="mt-1 text-xs font-medium text-slate-500">SRC06/SRC08 được giữ để truy vết dữ liệu cũ; SRC11/SRC12 là nguồn dự phòng đã duyệt.</p>
             </div>
             <Badge className="bg-blue-50 text-blue-700">Mục tiêu mềm {totalTarget.toLocaleString("vi-VN")}</Badge>
           </CardHeader>
           <CardContent className="grid gap-2">
             {OFFICIAL_SOURCES.map((source) => {
               const homepage = "https://" + source.domain;
-              const share = Math.round(source.finalTarget / totalTarget * 100);
+              const share = source.isActiveByDefault ? Math.round(source.finalTarget / totalTarget * 100) : 0;
               return (
                 <a key={source.id} href={homepage} target="_blank" rel="noreferrer" className="group grid grid-cols-[3.6rem_minmax(0,1fr)_6rem_2rem] items-center gap-3 rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-100 transition hover:-translate-y-0.5 hover:bg-blue-50/45 hover:ring-blue-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
                   <span className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-xs font-black text-blue-700">{source.id.replace("SRC", "S")}</span>
@@ -4556,7 +4556,7 @@ function SourcePlanPanel() {
                     <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-500"><Globe2 className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{source.domain}</span><span className="hidden shrink-0 sm:inline">· {source.group}</span></span>
                   </span>
                   <span className="min-w-0">
-                    <b className="block text-right text-sm text-slate-900">{source.finalTarget.toLocaleString("vi-VN")}</b>
+                    <b className="block text-right text-sm text-slate-900">{source.isActiveByDefault ? source.finalTarget.toLocaleString("vi-VN") : "Lịch sử"}</b>
                     <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-slate-100"><span className="block h-full rounded-full bg-blue-500" style={{ width: share + "%" }} /></span>
                   </span>
                   <span className="grid h-8 w-8 place-items-center rounded-full bg-slate-50 text-slate-400 transition group-hover:bg-blue-600 group-hover:text-white"><ExternalLink className="h-4 w-4" /></span>
@@ -5299,7 +5299,7 @@ function PersonnelPanel({ accessToken }: { accessToken?: string }) {
   const [updatingProfileId, setUpdatingProfileId] = useState("");
   const [deletingBatchId, setDeletingBatchId] = useState("");
   const [planTarget, setPlanTarget] = useState(1000);
-  const [planSourceIds, setPlanSourceIds] = useState<string[]>(() => OFFICIAL_SOURCES.map((source) => source.id));
+  const [planSourceIds, setPlanSourceIds] = useState<string[]>(() => ACTIVE_COLLECTION_SOURCES.map((source) => source.id));
   const [planCategoryCodes, setPlanCategoryCodes] = useState<string[]>(() => OFFICIAL_CATEGORIES.map((category) => category.code));
   const [planStartMonth, setPlanStartMonth] = useState("2025-08");
   const [planEndMonth, setPlanEndMonth] = useState("2025-08");
@@ -5579,7 +5579,7 @@ function PersonnelPanel({ accessToken }: { accessToken?: string }) {
             <details className="rounded-2xl bg-white p-4 ring-1 ring-slate-100" open>
               <summary className="cursor-pointer text-sm font-black text-slate-900">{"Nguồn & category"}</summary>
               <div className="mt-3 grid gap-4 lg:grid-cols-2">
-                <div className="grid gap-2"><div className="flex items-center justify-between"><b className="text-xs text-slate-500">{"Nguồn"}</b><Button onClick={() => { setPlanSourceIds(planSourceIds.length === OFFICIAL_SOURCES.length ? [] : OFFICIAL_SOURCES.map((source) => source.id)); setIsReviewingPlan(false); }} className="h-8 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200">{planSourceIds.length === OFFICIAL_SOURCES.length ? "Bỏ chọn" : "Chọn hết"}</Button></div><div className="grid max-h-52 gap-1 overflow-auto text-xs font-semibold text-slate-600">{OFFICIAL_SOURCES.map((source) => <label key={source.id} className="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-slate-50"><input type="checkbox" checked={planSourceIds.includes(source.id)} onChange={() => { setPlanSourceIds((current) => toggleArrayValue(current, source.id)); setIsReviewingPlan(false); }} />{source.id} {"·"} {source.name}</label>)}</div></div>
+                <div className="grid gap-2"><div className="flex items-center justify-between"><b className="text-xs text-slate-500">{"Nguồn đang hoạt động"}</b><Button onClick={() => { setPlanSourceIds(planSourceIds.length === ACTIVE_COLLECTION_SOURCES.length ? [] : ACTIVE_COLLECTION_SOURCES.map((source) => source.id)); setIsReviewingPlan(false); }} className="h-8 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200">{planSourceIds.length === ACTIVE_COLLECTION_SOURCES.length ? "Bỏ chọn" : "Chọn hết"}</Button></div><div className="grid max-h-52 gap-1 overflow-auto text-xs font-semibold text-slate-600">{ACTIVE_COLLECTION_SOURCES.map((source) => <label key={source.id} className="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-slate-50"><input type="checkbox" checked={planSourceIds.includes(source.id)} onChange={() => { setPlanSourceIds((current) => toggleArrayValue(current, source.id)); setIsReviewingPlan(false); }} />{source.id} {"·"} {source.name}</label>)}</div></div>
                 <div className="grid gap-2"><div className="flex items-center justify-between"><b className="text-xs text-slate-500">Category</b><Button onClick={() => { setPlanCategoryCodes(planCategoryCodes.length === OFFICIAL_CATEGORIES.length ? [] : OFFICIAL_CATEGORIES.map((category) => category.code)); setIsReviewingPlan(false); }} className="h-8 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200">{planCategoryCodes.length === OFFICIAL_CATEGORIES.length ? "Bỏ chọn" : "Chọn hết"}</Button></div><div className="grid max-h-52 gap-1 overflow-auto text-xs font-semibold text-slate-600">{OFFICIAL_CATEGORIES.map((category) => <label key={category.code} className="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-slate-50"><input type="checkbox" checked={planCategoryCodes.includes(category.code)} onChange={() => { setPlanCategoryCodes((current) => toggleArrayValue(current, category.code)); setIsReviewingPlan(false); }} />{category.code}</label>)}</div></div>
               </div>
             </details>
