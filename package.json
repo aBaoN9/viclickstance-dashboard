@@ -27,6 +27,7 @@
     "react-dom": "latest",
     "react-hook-form": "latest",
     "recharts": "latest",
+    "sharp": "^0.35.3",
     "tailwind-merge": "latest",
     "zod": "latest"
   },

@@ -1,4 +1,6 @@
+import { createHash } from "crypto";
 import { gzipSync } from "zlib";
+import sharp from "sharp";
 import { z } from "zod";
 import { isAppRole } from "@/lib/auth-roles";
 import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
@@ -128,6 +130,63 @@ const saveCollectionSchema = z.object({
   }).optional().nullable()
 });
 
+type UploadedImage = NonNullable<z.infer<typeof saveCollectionSchema>["imageUpload"]>;
+
+async function prepareUploadedImage(imageUpload: UploadedImage, requestedExtension: string) {
+  const inputBytes = Buffer.from(imageUpload.base64, "base64");
+  if (!inputBytes.length) throw new Error("File ảnh upload bị rỗng.");
+
+  let metadata: Awaited<ReturnType<ReturnType<typeof sharp>["metadata"]>>;
+  try {
+    metadata = await sharp(inputBytes).metadata();
+  } catch {
+    throw new Error("Không đọc được file ảnh upload. Hãy tải lại ảnh gốc hợp lệ.");
+  }
+
+  const originalExtension = stringValue(imageUpload.originalName).split(".").pop()?.toLowerCase() ?? "";
+  const detectedFormat = String(metadata.format ?? "").toLowerCase();
+  const isAvif = detectedFormat === "avif"
+    || originalExtension === "avif"
+    || imageUpload.mimeType.toLowerCase() === "image/avif"
+    || requestedExtension === "avif";
+
+  let outputBytes = inputBytes;
+  let extension = detectedFormat === "jpeg" ? "jpg" : detectedFormat;
+  let mimeType = extension === "jpg" ? "image/jpeg" : `image/${extension}`;
+  let width = metadata.width ?? null;
+  let height = metadata.height ?? null;
+
+  if (isAvif) {
+    const converted = await sharp(inputBytes)
+      .rotate()
+      .jpeg({ quality: 92, mozjpeg: true })
+      .toBuffer({ resolveWithObject: true });
+    outputBytes = converted.data;
+    extension = "jpg";
+    mimeType = "image/jpeg";
+    width = converted.info.width;
+    height = converted.info.height;
+  }
+
+  if (!["jpg", "png", "webp"].includes(extension)) {
+    throw new Error("Ảnh phải là JPG, PNG, WebP hoặc AVIF. AVIF sẽ được hệ thống chuyển sang JPEG.");
+  }
+
+  const downloadStatus = width && height && width >= 300 && height >= 200 && outputBytes.length >= 10 * 1024 ? "success" : "review";
+
+  return {
+    base64: outputBytes.toString("base64"),
+    mimeType,
+    extension,
+    width,
+    height,
+    fileSizeBytes: outputBytes.length,
+    sha256: createHash("sha256").update(outputBytes).digest("hex"),
+    convertedFromAvif: isAvif,
+    downloadStatus
+  };
+}
+
 export async function POST(request: Request) {
   const auth = await requireCollectionSaveRole(request);
   if ("response" in auth) return auth.response;
@@ -167,7 +226,13 @@ export async function POST(request: Request) {
       .maybeSingle();
     if (configuredSourceError) throw configuredSourceError;
     const expectedSource = officialSourceById(selectedBatch.sourceId);
-    if (!configuredSource || configuredSource.is_active === false || !sourceMatchesGuide(selectedBatch.sourceId, configuredSource.source_domain)) {
+    if (!configuredSource) {
+      return Response.json({ success: false, code: "SOURCE_NOT_CONFIGURED", message: "Nguồn chưa được cấu hình trong danh mục chính thức." }, { status: 409 });
+    }
+    if (configuredSource.is_active === false) {
+      return Response.json({ success: false, code: "SOURCE_SUSPENDED", message: "Nguồn đang tạm dừng theo quyết định PM. Dữ liệu cũ vẫn được giữ nguyên." }, { status: 409 });
+    }
+    if (!sourceMatchesGuide(selectedBatch.sourceId, configuredSource.source_domain)) {
       return Response.json({
         success: false,
         code: "SOURCE_GUIDE_MISMATCH",
@@ -251,10 +316,15 @@ export async function POST(request: Request) {
     }
 
     const month = selectedBatch.month;
-    const canonicalImageExtension = normalizeImageExtension(image.image_extension || stringValue(article.image_file_name).split(".").pop() || imageUpload?.mimeType?.split("/").pop());
+    const requestedImageExtension = stringValue(image.image_extension || stringValue(article.image_file_name).split(".").pop() || imageUpload?.mimeType?.split("/").pop()).replace(/^\./, "").toLowerCase();
+    const preparedImageUpload = imageUpload ? await prepareUploadedImage(imageUpload, requestedImageExtension) : null;
+    const canonicalImageExtension = preparedImageUpload?.extension ?? normalizeImageExtension(requestedImageExtension);
     const canonicalImageFileName = `${rawId}.${canonicalImageExtension}`;
     const canonicalHtmlFileName = `${rawId}.html.gz`;
     const driveBasePath = rawDriveBasePath(sourceId, month, sourceName);
+    const conversionNote = preparedImageUpload?.convertedFromAvif ? "AVIF đã được hệ thống chuyển sang JPEG; metadata và SHA-256 được tính lại từ file sau chuyển đổi." : "";
+    const outputQualityNote = preparedImageUpload?.downloadStatus === "review" ? "Ảnh sau chuẩn hóa chưa đạt ngưỡng 300x200 px hoặc 10 KB; giữ trạng thái review để Role 2 kiểm tra." : "";
+    const imageNote = [nullableString(image.image_note), conversionNote, outputQualityNote].filter(Boolean).join(" ");
     const rawArticlePayload = {
       raw_id: rawId,
       source_id: sourceId,
@@ -303,15 +373,15 @@ export async function POST(request: Request) {
       image_url: stringValue(image.image_url),
       local_image_path: `${driveBasePath}/images/${canonicalImageFileName}`,
       image_extension: canonicalImageExtension,
-      mime_type: nullableString(image.mime_type),
-      image_width: intValue(image.image_width),
-      image_height: intValue(image.image_height),
-      file_size_bytes: intValue(image.file_size_bytes),
-      sha256: nullableString(image.sha256),
-      download_status: stringValue(image.download_status),
+      mime_type: preparedImageUpload?.mimeType ?? nullableString(image.mime_type),
+      image_width: preparedImageUpload?.width ?? intValue(image.image_width),
+      image_height: preparedImageUpload?.height ?? intValue(image.image_height),
+      file_size_bytes: preparedImageUpload?.fileSizeBytes ?? intValue(image.file_size_bytes),
+      sha256: preparedImageUpload?.sha256 ?? nullableString(image.sha256),
+      download_status: preparedImageUpload?.downloadStatus ?? stringValue(image.download_status),
       is_main_image: intFlagValue(image.is_main_image, 1),
       is_placeholder: intFlagValue(image.is_placeholder, 0),
-      image_note: nullableString(image.image_note)
+      image_note: imageNote || null
     };
 
     const { error: imageError } = await supabaseAdmin!.from("image_manifest").insert(imagePayload);
@@ -352,7 +422,18 @@ export async function POST(request: Request) {
         }
         const normalizedRows = {
           articlesRaw: { ...rows.articlesRaw, image_file_name: canonicalImageFileName, html_file_name: canonicalHtmlFileName },
-          imageManifest: { ...rows.imageManifest, local_image_path: `${driveBasePath}/images/${canonicalImageFileName}`, image_extension: canonicalImageExtension },
+          imageManifest: {
+            ...rows.imageManifest,
+            local_image_path: `${driveBasePath}/images/${canonicalImageFileName}`,
+            image_extension: canonicalImageExtension,
+            mime_type: preparedImageUpload?.mimeType ?? rows.imageManifest.mime_type,
+            image_width: preparedImageUpload?.width ?? rows.imageManifest.image_width,
+            image_height: preparedImageUpload?.height ?? rows.imageManifest.image_height,
+            file_size_bytes: preparedImageUpload?.fileSizeBytes ?? rows.imageManifest.file_size_bytes,
+            sha256: preparedImageUpload?.sha256 ?? rows.imageManifest.sha256,
+            download_status: preparedImageUpload?.downloadStatus ?? rows.imageManifest.download_status,
+            image_note: imageNote || rows.imageManifest.image_note
+          },
           crawlLog: rows.crawlLog
         };
         driveResult = await withRawDriveManifestLock(() => uploadCollectionRawToDrive({
@@ -363,7 +444,7 @@ export async function POST(request: Request) {
           imageFileName: canonicalImageFileName,
           htmlFileName: canonicalHtmlFileName,
           rows: normalizedRows,
-          imageUpload: imageUpload ? { base64: imageUpload.base64, mimeType: imageUpload.mimeType } : null,
+          imageUpload: preparedImageUpload ? { base64: preparedImageUpload.base64, mimeType: preparedImageUpload.mimeType } : null,
           htmlContent
         }));
         driveStatus = "SUCCESS";
@@ -383,6 +464,9 @@ export async function POST(request: Request) {
       success: true,
       rawId,
       nextSequence: nextBatchSequence,
+      imageFileName: canonicalImageFileName,
+      imageConversion: preparedImageUpload?.convertedFromAvif ? "AVIF_TO_JPEG" : null,
+      imageDownloadStatus: preparedImageUpload?.downloadStatus ?? stringValue(image.download_status),
       drive: driveResult ? {
         basePath: driveResult.basePath,
         metadataFolderUrl: driveResult.metadataFolder.webViewLink,
@@ -394,8 +478,8 @@ export async function POST(request: Request) {
       driveWarning,
       driveStatus,
       message: driveWarning
-        ? `Đã ghi ${rawId} vào Supabase. Drive: ${driveWarning}`
-        : `Đã ghi ${rawId} vào Supabase và Google Drive.`
+        ? `Đã ghi ${rawId} vào Supabase.${conversionNote ? ` ${conversionNote}` : ""} Drive: ${driveWarning}`
+        : `Đã ghi ${rawId} vào Supabase và Google Drive.${conversionNote ? ` ${conversionNote}` : ""}`
     });
   } catch (error) {
     if (insertedRawId) {
@@ -411,7 +495,8 @@ export async function POST(request: Request) {
 
 function normalizeImageExtension(value: unknown) {
   const extension = stringValue(value).replace(/^\./, "").toLowerCase();
-  return ["jpg", "jpeg", "png", "webp", "avif"].includes(extension) ? extension : "jpg";
+  if (extension === "jpeg") return "jpg";
+  return ["jpg", "png", "webp"].includes(extension) ? extension : "jpg";
 }
 function stringValue(value: unknown) {
   return typeof value === "string" ? value.trim() : typeof value === "number" || typeof value === "boolean" ? String(value) : "";

@@ -131,6 +131,12 @@ export async function GET(request: Request) {
   }
 
   const batchMap = new Map(batches.map((batch) => [batch.crawl_batch_id, batch]));
+  const sourceIds = [...new Set(batches.map((batch) => batch.source_id).filter(Boolean))];
+  const { data: sourceStates, error: sourceStatesError } = sourceIds.length
+    ? await supabaseAdmin!.from("official_sources").select("source_id, is_active").in("source_id", sourceIds)
+    : { data: [], error: null };
+  if (sourceStatesError) return Response.json({ success: false, message: sourceStatesError.message }, { status: 500 });
+  const sourceStateMap = new Map((sourceStates ?? []).map((source) => [source.source_id, source.is_active !== false]));
   const projectBatchIds = [...new Set(batches.map((batch) => batch.project_batch_id).filter(Boolean))];
   let projectBatches: any[] = [];
   try {
@@ -204,6 +210,8 @@ export async function GET(request: Request) {
         rejected: runCounts?.rejected ?? 0,
         status: run.status,
         source: batch?.source_id ?? "--",
+        sourceActive: batch?.source_id ? sourceStateMap.get(batch.source_id) !== false : true,
+        sourceSuspendedReason: batch?.source_id && sourceStateMap.get(batch.source_id) === false ? "Nguồn đang tạm dừng theo quyết định PM." : null,
         month: batch?.batch_month ?? "--",
         category: batch?.project_category ?? "--",
         target: batch?.target_count ?? 0

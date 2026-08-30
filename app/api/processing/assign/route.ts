@@ -84,6 +84,28 @@ export async function POST(request: Request) {
   }
 
   if (!run.assigned_processor_code) {
+    const { data: collectionBatch, error: collectionBatchError } = await supabaseAdmin!
+      .from("collection_batches")
+      .select("source_id")
+      .eq("crawl_batch_id", run.collection_batch_id)
+      .maybeSingle();
+    if (collectionBatchError) return Response.json({ success: false, message: collectionBatchError.message }, { status: 500 });
+    if (collectionBatch?.source_id) {
+      const { data: source, error: sourceError } = await supabaseAdmin!
+        .from("official_sources")
+        .select("is_active")
+        .eq("source_id", collectionBatch.source_id)
+        .maybeSingle();
+      if (sourceError) return Response.json({ success: false, message: sourceError.message }, { status: 500 });
+      if (!source || source.is_active === false) {
+        return Response.json({
+          success: false,
+          code: "SOURCE_SUSPENDED",
+          message: "Nguồn đang tạm dừng theo quyết định PM. Batch chỉ được xem, chưa thể nhận xử lý."
+        }, { status: 409 });
+      }
+    }
+
     const { data: claimedRun, error: claimError } = await supabaseAdmin!
       .from("processing_runs")
       .update({ status: "PROCESSING", assigned_processor_code: processor.code })

@@ -4,6 +4,8 @@ import { createClient } from "@supabase/supabase-js";
 
 const execute = process.argv.includes("--execute");
 const auditOnly = process.argv.includes("--audit-only");
+const rawIdsArgument = process.argv.find((argument) => argument.startsWith("--raw-ids="));
+const requestedRawIds = new Set((rawIdsArgument?.slice("--raw-ids=".length) ?? "").split(",").map((value) => value.trim()).filter(Boolean));
 const pageSize = 1000;
 const driveApiBase = "https://www.googleapis.com/drive/v3";
 const driveUploadBase = "https://www.googleapis.com/upload/drive/v3";
@@ -348,6 +350,14 @@ async function loadState() {
   return { raw, images, logs, batches };
 }
 
+function affectedRawRows(state) {
+  if (!requestedRawIds.size) return state.raw.filter((row) => row.drive_upload_status !== "SUCCESS");
+  const knownRawIds = new Set(state.raw.map((row) => row.raw_id));
+  const unknownRawIds = [...requestedRawIds].filter((rawId) => !knownRawIds.has(rawId));
+  if (unknownRawIds.length) throw new Error(`Không tìm thấy raw_id: ${unknownRawIds.join(", ")}.`);
+  return state.raw.filter((row) => requestedRawIds.has(row.raw_id) && row.drive_upload_status !== "SUCCESS");
+}
+
 function buildManifestTargets(state) {
   const imageByRawId = new Map(state.images.map((row) => [row.raw_id, row]));
   const logByRawId = new Map(state.logs.map((row) => [row.raw_id, row]));
@@ -435,7 +445,7 @@ async function backupManifests(targets, backupRoot) {
 
 async function repairAffected(state) {
   const imageByRawId = new Map(state.images.map((row) => [row.raw_id, row]));
-  const affected = state.raw.filter((row) => row.drive_upload_status !== "SUCCESS");
+  const affected = affectedRawRows(state);
   const results = [];
   for (const raw of affected) {
     const image = imageByRawId.get(raw.raw_id);
@@ -605,8 +615,9 @@ async function main() {
   console.log(`Chế độ: ${auditOnly ? "AUDIT" : execute ? "EXECUTE" : "DRY-RUN"}`);
   const initialState = await loadState();
   const initialLayout = buildManifestTargets(initialState);
-  const affected = initialState.raw.filter((row) => row.drive_upload_status !== "SUCCESS");
+  const affected = affectedRawRows(initialState);
   console.log(`Supabase: ${initialState.raw.length} raw, ${initialState.images.length} ảnh, ${initialState.logs.length} log.`);
+  if (requestedRawIds.size) console.log(`Phạm vi raw_id: ${[...requestedRawIds].join(", ")}.`);
   console.log(`Cần repair: ${affected.length} raw. Manifest sẽ rebuild: ${initialLayout.targets.size} file.`);
 
   if (!execute || auditOnly) {
