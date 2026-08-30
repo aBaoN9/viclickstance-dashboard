@@ -736,6 +736,11 @@ export async function DELETE(request: Request) {
   const { data: processingRuns, error: processingRunError } = crawlBatchIds.length ? await supabaseAdmin!.from("processing_runs").select("*").in("collection_batch_id", crawlBatchIds) : { data: [], error: null };
   if (processingRunError) return Response.json({ success: false, message: processingRunError.message }, { status: 500 });
   const processingRunIds = (processingRuns ?? []).map((item: any) => item.id).filter(Boolean);
+  const rawSnapshotIds = Array.from(new Set((processingRuns ?? []).map((item: any) => item.raw_snapshot_id).filter(Boolean)));
+  const { data: rawSnapshots, error: rawSnapshotError } = rawSnapshotIds.length
+    ? await supabaseAdmin!.from("raw_snapshots").select("*").in("id", rawSnapshotIds)
+    : { data: [], error: null };
+  if (rawSnapshotError) return Response.json({ success: false, message: rawSnapshotError.message }, { status: 500 });
   const [processedByRaw, processedByRun] = await Promise.all([
     rawIds.length ? supabaseAdmin!.from("processed_samples").select("*").in("raw_id", rawIds) : Promise.resolve({ data: [], error: null }),
     processingRunIds.length ? supabaseAdmin!.from("processed_samples").select("*").in("processing_run_id", processingRunIds) : Promise.resolve({ data: [], error: null })
@@ -770,6 +775,7 @@ export async function DELETE(request: Request) {
       raw_articles: rawArticles ?? [],
       image_manifest: imageManifest ?? [],
       crawl_logs: crawlLogs ?? [],
+      raw_snapshots: rawSnapshots ?? [],
       processing_runs: processingRuns ?? [],
       processed_samples: processedSamples ?? [],
       annotation_assignments: annotationAssignments.data ?? [],
@@ -816,11 +822,30 @@ export async function DELETE(request: Request) {
     if (processedDelete.error) return Response.json({ success: false, message: processedDelete.error.message }, { status: 500 });
   }
 
+  let deletedRawSnapshotCount = 0;
   if (processingRunIds.length) {
     const runDelete = await supabaseAdmin!.from("processing_runs").delete().in("id", processingRunIds);
     if (runDelete.error) return Response.json({ success: false, message: runDelete.error.message }, { status: 500 });
   }
+  if (rawSnapshotIds.length) {
+    const { data: remainingSnapshotReferences, error: remainingSnapshotError } = await supabaseAdmin!
+      .from("processing_runs")
+      .select("raw_snapshot_id")
+      .in("raw_snapshot_id", rawSnapshotIds);
+    if (remainingSnapshotError) return Response.json({ success: false, message: remainingSnapshotError.message }, { status: 500 });
+    const referencedSnapshotIds = new Set((remainingSnapshotReferences ?? []).map((item: any) => item.raw_snapshot_id).filter(Boolean));
+    const orphanSnapshotIds = rawSnapshotIds.filter((snapshotId) => !referencedSnapshotIds.has(snapshotId));
+    if (orphanSnapshotIds.length) {
+      const snapshotDelete = await supabaseAdmin!.from("raw_snapshots").delete().in("id", orphanSnapshotIds);
+      if (snapshotDelete.error) return Response.json({ success: false, message: snapshotDelete.error.message }, { status: 500 });
+      deletedRawSnapshotCount = orphanSnapshotIds.length;
+    }
+  }
   if (rawIds.length) {
+    const crawlLogDelete = await supabaseAdmin!.from("crawl_logs").delete().in("raw_id", rawIds);
+    if (crawlLogDelete.error) return Response.json({ success: false, message: crawlLogDelete.error.message }, { status: 500 });
+    const imageManifestDelete = await supabaseAdmin!.from("image_manifest").delete().in("raw_id", rawIds);
+    if (imageManifestDelete.error) return Response.json({ success: false, message: imageManifestDelete.error.message }, { status: 500 });
     const rawDelete = await supabaseAdmin!.from("raw_articles").delete().in("raw_id", rawIds);
     if (rawDelete.error) return Response.json({ success: false, message: rawDelete.error.message }, { status: 500 });
   }
@@ -847,6 +872,8 @@ export async function DELETE(request: Request) {
     deletedCounts: {
       collectionBatches: collectionBatches.length,
       rawArticles: rawIds.length,
+      crawlLogs: (crawlLogs ?? []).length,
+      rawSnapshots: deletedRawSnapshotCount,
       processingRuns: processingRunIds.length,
       processedSamples: sampleIds.length,
       annotationAssignments: (annotationAssignments.data ?? []).length,

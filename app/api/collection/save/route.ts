@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { gzipSync } from "zlib";
 import sharp from "sharp";
 import { z } from "zod";
+import { fetchArticlePage } from "@/lib/article-page-fetch";
 import { isAppRole } from "@/lib/auth-roles";
 import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
 import { normalizeGuideUrl, publicationMonthInVietnam, rawIdIdentity } from "@/lib/collection-guide-validation";
@@ -536,26 +537,16 @@ function normalizePageStatus(value: unknown) {
 
 async function fetchArticleHtmlGzip(url: string) {
   if (!url) return null;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
   try {
-    const response = await fetch(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.7,en;q=0.6",
-        "Cache-Control": "no-cache"
-      },
-      redirect: "follow",
-      signal: controller.signal
+    const page = await fetchArticlePage(url, {
+      timeoutMs: 20000,
+      maxHtmlChars: 2_000_000,
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
     });
-    if (!response.ok) return null;
-    const html = await response.text();
-    return html ? gzipSync(Buffer.from(html, "utf8")) : null;
+    if (page.httpStatus < 200 || page.httpStatus >= 400) return null;
+    return page.html ? gzipSync(Buffer.from(page.html, "utf8")) : null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
