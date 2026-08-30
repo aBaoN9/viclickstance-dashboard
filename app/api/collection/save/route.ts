@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isAppRole } from "@/lib/auth-roles";
 import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
 import { normalizeGuideUrl, publicationMonthInVietnam, rawIdIdentity } from "@/lib/collection-guide-validation";
+import { maintenanceResponseForRole } from "@/lib/maintenance";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { withRawDriveManifestLock } from "@/lib/drive-manifest-lock";
 import { isGoogleDriveConfigured, rawDriveBasePath, uploadCollectionRawToDrive } from "@/lib/google-drive";
@@ -58,6 +59,9 @@ async function requireCollectionSaveRole(request: Request) {
   if (!isActiveUserSession(token, userData.user, profile.role)) {
     return { response: sessionReplacedResponse() };
   }
+
+  const maintenanceResponse = await maintenanceResponseForRole(request, profile.role);
+  if (maintenanceResponse) return { response: maintenanceResponse };
 
   return { userId: userData.user.id };
 }

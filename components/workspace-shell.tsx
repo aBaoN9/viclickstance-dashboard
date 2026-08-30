@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, LogIn, PanelRight, Search, ShieldCheck, UserRound, X } from "lucide-react";
+import { Clock3, Loader2, LogIn, PanelRight, Search, ShieldCheck, UserRound, Wrench, X } from "lucide-react";
 import { type Session } from "@supabase/supabase-js";
 import { AppSidebar } from "@/components/app-sidebar";
 import { DashboardHeader } from "@/components/dashboard-header";
@@ -19,6 +19,8 @@ import { cn } from "@/lib/utils";
 type AuthUser = { id: string; email: string | null };
 type AuthStatus = "booting" | "checking" | "ready";
 type AuthProfilePayload = { user: AuthUser; profile: AuthProfile };
+type MaintenanceState = { active: boolean; startedAt: string | null; endsAt: string | null; reason: string; startedBy: string | null };
+type MaintenanceAction = "start" | "extend" | "stop";
 
 const AUTH_TIMEOUT_MS = 8000;
 const SESSION_CHECK_INTERVAL_MS = 20_000;
@@ -118,6 +120,16 @@ async function registerActiveSession(session: Session) {
   return payload as { success: true; exempt: boolean; message: string };
 }
 
+async function fetchMaintenanceState(session: Session) {
+  const response = await fetch("/api/system/maintenance", {
+    headers: { Authorization: `Bearer ${session.access_token}` },
+    cache: "no-store"
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không đọc được trạng thái bảo trì.");
+  return payload.maintenance as MaintenanceState;
+}
+
 export function WorkspaceShell() {
   const [activeSection, setActiveSection] = useState<WorkspaceSection>(() => getStoredWorkspaceSection());
   const [isUserPanelOpen, setIsUserPanelOpen] = useState(false);
@@ -131,6 +143,10 @@ export function WorkspaceShell() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [profile, setProfile] = useState<AuthProfile | null>(null);
   const [activeMemberCode, setActiveMemberCode] = useState(() => getStoredMemberMode());
+  const [maintenance, setMaintenance] = useState<MaintenanceState | null>(null);
+  const [maintenanceNow, setMaintenanceNow] = useState(() => Date.now());
+  const [maintenancePending, setMaintenancePending] = useState(false);
+  const [maintenanceMessage, setMaintenanceMessage] = useState("");
   const mainRef = useRef<HTMLElement | null>(null);
   const authRequestRef = useRef(0);
   const sessionRef = useRef<Session | null>(null);
@@ -150,6 +166,8 @@ export function WorkspaceShell() {
   const visibleTabs = useMemo(() => workspaceTabs.filter((tab) => allowedSections.includes(tab.id)), [allowedSections]);
   const activeTab = useMemo(() => visibleTabs.find((tab) => tab.id === activeSection) ?? visibleTabs[0] ?? workspaceTabs[0], [activeSection, visibleTabs]);
   const isFitSection = activeSection === "dashboard";
+  const maintenanceEndsAtMs = maintenance?.endsAt ? Date.parse(maintenance.endsAt) : Number.NaN;
+  const maintenanceActive = Boolean(maintenance?.active && Number.isFinite(maintenanceEndsAtMs) && maintenanceEndsAtMs > maintenanceNow);
 
   useEffect(() => {
     sessionRef.current = session;
@@ -158,6 +176,39 @@ export function WorkspaceShell() {
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
+
+  useEffect(() => {
+    if (!session || !profile) {
+      setMaintenance(null);
+      return;
+    }
+    let isMounted = true;
+    const refreshMaintenance = async () => {
+      try {
+        const state = await fetchMaintenanceState(session);
+        if (isMounted) {
+          setMaintenance(state);
+          setMaintenanceNow(Date.now());
+        }
+      } catch (error) {
+        if (isMounted && profile.role === "PROJECT_MANAGER") {
+          setMaintenanceMessage(error instanceof Error ? error.message : "Không đọc được trạng thái bảo trì.");
+        }
+      }
+    };
+    void refreshMaintenance();
+    const interval = window.setInterval(() => void refreshMaintenance(), 5_000);
+    return () => {
+      isMounted = false;
+      window.clearInterval(interval);
+    };
+  }, [profile, session]);
+
+  useEffect(() => {
+    if (!maintenanceActive) return;
+    const interval = window.setInterval(() => setMaintenanceNow(Date.now()), 1_000);
+    return () => window.clearInterval(interval);
+  }, [maintenanceActive]);
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem("viclickstance_theme_mode");
@@ -418,6 +469,34 @@ export function WorkspaceShell() {
     setAuthMessage("");
   };
 
+  const handleMaintenanceAction = async (action: MaintenanceAction) => {
+    if (!session || profile?.role !== "PROJECT_MANAGER" || maintenancePending) return;
+    const prompt = action === "start"
+      ? "Bật chế độ bảo trì trong 30 phút? Nhân sự sẽ chỉ xem dữ liệu và không thể lưu hoặc nộp."
+      : action === "extend"
+        ? "Gia hạn bảo trì thêm 30 phút?"
+        : "Tắt bảo trì ngay để nhân sự tiếp tục làm việc?";
+    if (!window.confirm(prompt)) return;
+    setMaintenancePending(true);
+    setMaintenanceMessage(action === "stop" ? "Đang tắt bảo trì..." : "Đang cập nhật thời gian bảo trì...");
+    try {
+      const response = await fetch("/api/system/maintenance", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(action === "stop" ? { action } : { action, durationMinutes: 30, ...(action === "start" ? { reason: "Bảo trì và đồng bộ dữ liệu Drive/Supabase." } : {}) })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không cập nhật được trạng thái bảo trì.");
+      setMaintenance(payload.maintenance as MaintenanceState);
+      setMaintenanceNow(Date.now());
+      setMaintenanceMessage(payload.message || "Đã cập nhật trạng thái bảo trì.");
+    } catch (error) {
+      setMaintenanceMessage(error instanceof Error ? error.message : "Không cập nhật được trạng thái bảo trì.");
+    } finally {
+      setMaintenancePending(false);
+    }
+  };
+
   if (authStatus === "booting" && session && !profile) return <AuthLoadingScreen />;
   if (!session || !profile || !effectiveProfile) return <AuthScreen message={authMessage} sessionEmail={authUser?.email} isLoading={authStatus === "booting"} onSignIn={handleSignIn} onSignOut={session ? handleSignOut : undefined} />;
 
@@ -436,6 +515,7 @@ export function WorkspaceShell() {
           onToggleTheme={handleToggleTheme}
           onToggleFullscreen={handleToggleFullscreen}
         />
+        {profile.role === "PROJECT_MANAGER" ? <MaintenanceControl state={maintenance} active={maintenanceActive} now={maintenanceNow} pending={maintenancePending} message={maintenanceMessage} onAction={handleMaintenanceAction} /> : null}
         <WorkspacePanel activeSection={activeSection} accessToken={session.access_token} profile={effectiveProfile} activeMember={workspaceMember} />
         <WorkspaceFooter />
       </main>
@@ -447,8 +527,56 @@ export function WorkspaceShell() {
 
       <UserFlyoutPanel profile={profile} effectiveProfile={effectiveProfile} email={authUser?.email} open={isUserPanelOpen} onClose={() => setIsUserPanelOpen(false)} onSignOut={handleSignOut} activeMemberCode={activeMemberCode} onMemberModeChange={handleMemberModeChange} />
       <SearchFlyout open={isSearchOpen} query={searchQuery} onQueryChange={setSearchQuery} onClose={() => setIsSearchOpen(false)} onSelect={handleSectionChange} activeSection={activeSection} tabs={visibleTabs} />
+      {profile.role !== "PROJECT_MANAGER" && maintenanceActive && maintenance ? <MaintenanceOverlay state={maintenance} now={maintenanceNow} onSignOut={handleSignOut} /> : null}
     </div>
   );
+}
+
+function maintenanceCountdown(endsAt: string | null, now: number) {
+  const remainingSeconds = Math.max(0, Math.ceil(((endsAt ? Date.parse(endsAt) : now) - now) / 1000));
+  const minutes = Math.floor(remainingSeconds / 60);
+  const seconds = remainingSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function MaintenanceControl({ state, active, now, pending, message, onAction }: { state: MaintenanceState | null; active: boolean; now: number; pending: boolean; message: string; onAction: (action: MaintenanceAction) => void }) {
+  return <section className={cn("rounded-3xl border p-4 shadow-sm", active ? "border-amber-200 bg-amber-50" : "border-sky-100 bg-sky-50/70")}>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className={cn("grid h-11 w-11 shrink-0 place-items-center rounded-2xl", active ? "bg-amber-500 text-white" : "bg-white text-sky-700")}><Wrench className="h-5 w-5" /></span>
+        <div className="min-w-0">
+          <p className={cn("text-sm font-black", active ? "text-amber-950" : "text-sky-950")}>{active ? "Hệ thống đang bảo trì" : "Chế độ bảo trì an toàn"}</p>
+          <p className={cn("mt-1 text-xs font-semibold", active ? "text-amber-800" : "text-sky-700")}>{active ? `${state?.reason || "Đang đồng bộ dữ liệu."} Còn ${maintenanceCountdown(state?.endsAt ?? null, now)}.` : "Bật 30 phút trước khi sửa Drive/Supabase; nhân sự vẫn xem được nhưng không thể ghi dữ liệu."}</p>
+          {message ? <p className="mt-1 text-xs font-bold text-slate-600">{message}</p> : null}
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {active ? <Button disabled={pending} onClick={() => onAction("extend")} className="bg-white text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100">Gia hạn 30 phút</Button> : null}
+        <Button disabled={pending} onClick={() => onAction(active ? "stop" : "start")} className={active ? "bg-amber-600 hover:bg-amber-700" : "bg-sky-700 hover:bg-sky-800"}>{pending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}{active ? "Tắt bảo trì" : "Bật bảo trì 30 phút"}</Button>
+      </div>
+    </div>
+  </section>;
+}
+
+function MaintenanceOverlay({ state, now, onSignOut }: { state: MaintenanceState; now: number; onSignOut: () => void }) {
+  return <div className="fixed inset-0 z-[100] grid place-items-center bg-slate-950/75 p-5 backdrop-blur-md">
+    <Card className="w-full max-w-xl border-amber-200 bg-white shadow-[0_30px_100px_rgba(15,23,42,.4)]">
+      <CardContent className="grid gap-5 p-6 text-center sm:p-8">
+        <span className="mx-auto grid h-16 w-16 place-items-center rounded-3xl bg-amber-100 text-amber-700"><Wrench className="h-8 w-8" /></span>
+        <div>
+          <p className="text-xs font-black uppercase tracking-[0.18em] text-amber-600">Chế độ chỉ đọc</p>
+          <h1 className="mt-2 text-2xl font-black text-slate-950">Hệ thống đang bảo trì</h1>
+          <p className="mt-3 text-sm font-semibold leading-6 text-slate-600">{state.reason || "Đang đồng bộ dữ liệu Drive và Supabase."} Bạn chưa bị mất dữ liệu đang nhập; vui lòng giữ trang này và chờ hệ thống mở lại.</p>
+        </div>
+        <div className="rounded-3xl bg-slate-950 px-5 py-6 text-white">
+          <div className="flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-[0.16em] text-slate-300"><Clock3 className="h-4 w-4" /> Thời gian dự kiến còn lại</div>
+          <p className="mt-2 text-4xl font-black tabular-nums">{maintenanceCountdown(state.endsAt, now)}</p>
+        </div>
+        <p className="text-xs font-semibold text-slate-500">Trang tự kiểm tra lại mỗi 5 giây. Khi bảo trì kết thúc, màn hình này sẽ tự đóng.</p>
+        <Button onClick={onSignOut} className="mx-auto bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Đăng xuất</Button>
+      </CardContent>
+    </Card>
+  </div>;
 }
 
 function AuthLoadingScreen() {

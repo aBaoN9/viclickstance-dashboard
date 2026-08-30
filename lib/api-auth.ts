@@ -1,5 +1,6 @@
 import { isAppRole, type AppRole } from "@/lib/auth-roles";
 import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
+import { maintenanceResponseForRole } from "@/lib/maintenance";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export type ApiProfile = {
@@ -52,6 +53,9 @@ export async function requireApiProfile(request: Request, allowedRoles?: AppRole
   if (allowedRoles?.length && !allowedRoles.includes(profile.role)) {
     return { response: Response.json({ success: false, message: "T\u00e0i kho\u1ea3n kh\u00f4ng c\u00f3 quy\u1ec1n th\u1ef1c hi\u1ec7n thao t\u00e1c n\u00e0y." }, { status: 403 }) };
   }
+
+  const maintenanceResponse = await maintenanceResponseForRole(request, profile.role);
+  if (maintenanceResponse) return { response: maintenanceResponse };
 
   return { profile: { ...profile, email: userData.user.email ?? null } as ApiProfile };
 }

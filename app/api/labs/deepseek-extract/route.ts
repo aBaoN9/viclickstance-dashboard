@@ -1,5 +1,7 @@
 ﻿import { DATASET_SCHEMA, OFFICIAL_SOURCES } from "@/lib/viclickstance-schema";
 
+import { maintenanceResponseForRole } from "@/lib/maintenance";
+
 export const runtime = "nodejs";
 
 type DeepSeekExtractRequest = {
@@ -27,6 +29,9 @@ const IMAGE_MANIFEST_FIELDS = DATASET_SCHEMA.imageManifest;
 
 export async function POST(request: Request) {
   const startedAt = Date.now();
+
+  const maintenanceResponse = await maintenanceResponseForRole(request, null);
+  if (maintenanceResponse) return maintenanceResponse;
 
   if (process.env.NODE_ENV === "production" && process.env.DEEPSEEK_LAB_ENABLED !== "true") {
     return Response.json({
