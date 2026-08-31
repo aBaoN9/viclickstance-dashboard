@@ -4432,14 +4432,67 @@ type QcSummary = {
   generatedAt: string;
 };
 
+type ProcessingQcDecision = {
+  decision: "APPROVE_VALID" | "CONFIRM_REJECTED";
+  decidedAt: string;
+  decidedBy: string;
+  note: string;
+  rejectionReason: string | null;
+};
+
+type ProcessingQcRow = {
+  sampleId: string;
+  rawId: string;
+  sourceId: string;
+  sourceName: string;
+  category: string;
+  headlineRaw: string;
+  headlineAnnotation: string;
+  canonicalUrl: string;
+  projectCategoryStatus: string;
+  textQualityStatus: string;
+  imageQualityStatus: string;
+  metadataQualityStatus: string;
+  duplicateStatus: string;
+  overallStatus: "VALID" | "REVIEW" | "REJECTED";
+  rejectionReason: string | null;
+  processingNote: string | null;
+  processorCode: string;
+  runCode: string | null;
+  runStatus: string | null;
+  downstreamLocked: boolean;
+  decision: ProcessingQcDecision | null;
+  updatedAt: string;
+};
+
+type ProcessingQcSummary = {
+  counts: {
+    pending: number;
+    pendingReview: number;
+    pendingRejected: number;
+    downstreamLocked: number;
+    resolved: number;
+  };
+  pending: ProcessingQcRow[];
+  resolved: ProcessingQcRow[];
+  generatedAt: string;
+};
+
 function QualityPanel({ accessToken, profile }: { accessToken?: string; profile?: AuthProfile }) {
   const isManagerView = profile?.role === "PROJECT_MANAGER" || profile?.role === "STUDENT_LEADER";
   const [summary, setSummary] = useState<QcSummary | null>(null);
-  const [qcTab, setQcTab] = useState<"overview" | "ready" | "conflict" | "final">("overview");
+  const [processingQc, setProcessingQc] = useState<ProcessingQcSummary | null>(null);
+  const [qcTab, setQcTab] = useState<"processing" | "overview" | "ready" | "conflict" | "final">("overview");
   const [qcMessage, setQcMessage] = useState("");
   const [isQcLoading, setIsQcLoading] = useState(false);
   const [selectedConflictId, setSelectedConflictId] = useState("");
   const [decisionNote, setDecisionNote] = useState("Chốt sau khi so nhãn giữa annotator.");
+  const [selectedProcessingQcSampleId, setSelectedProcessingQcSampleId] = useState("");
+  const [processingQcDecision, setProcessingQcDecision] = useState<"APPROVE_VALID" | "CONFIRM_REJECTED">("APPROVE_VALID");
+  const [processingQcRejectionReason, setProcessingQcRejectionReason] = useState("");
+  const [processingQcDecisionNote, setProcessingQcDecisionNote] = useState("Đã đối chiếu raw, bản processed và tiêu chí Guide 02.");
+  const [processingQcMessage, setProcessingQcMessage] = useState("");
+  const [isProcessingQcLoading, setIsProcessingQcLoading] = useState(false);
 
   const loadQcSummary = async () => {
     if (!accessToken) return;
@@ -4453,7 +4506,20 @@ function QualityPanel({ accessToken, profile }: { accessToken?: string; profile?
     setQcMessage("");
   };
 
+  const loadProcessingQc = async () => {
+    if (!accessToken || !isManagerView) return;
+    setIsProcessingQcLoading(true);
+    const response = await fetch("/api/processing/qc-queue", { headers: { Authorization: "Bearer " + accessToken }, cache: "no-store" });
+    const payload = await response.json().catch(() => ({}));
+    setIsProcessingQcLoading(false);
+    if (!response.ok || !payload?.success) { setProcessingQcMessage(payload?.message || "Không tải được hàng đợi Role 2."); return; }
+    setProcessingQc(payload as ProcessingQcSummary);
+    setSelectedProcessingQcSampleId((current) => payload.pending?.some((item: ProcessingQcRow) => item.sampleId === current) ? current : payload.pending?.[0]?.sampleId || "");
+    setProcessingQcMessage("");
+  };
+
   useEffect(() => { void loadQcSummary(); }, [accessToken]);
+  useEffect(() => { void loadProcessingQc(); }, [accessToken, isManagerView]);
 
   const runQc = async () => {
     if (!accessToken) return;
@@ -4480,12 +4546,48 @@ function QualityPanel({ accessToken, profile }: { accessToken?: string; profile?
     await loadQcSummary();
   };
 
+  const decideProcessingQc = async () => {
+    if (!accessToken || !selectedProcessingQcSampleId) return;
+    const selected = processingQc?.pending.find((item) => item.sampleId === selectedProcessingQcSampleId);
+    if (!selected) return;
+    if (selected.downstreamLocked) { setProcessingQcMessage("Mẫu đã đi Role 3/QC nên bị khóa để bảo vệ dữ liệu sau."); return; }
+    if (processingQcDecision === "CONFIRM_REJECTED" && !processingQcRejectionReason) { setProcessingQcMessage("Xác nhận loại cần chọn rejection_reason theo Guide 02."); return; }
+    const actionLabel = processingQcDecision === "APPROVE_VALID" ? "duyệt mẫu thành VALID" : "xác nhận loại mẫu";
+    if (!window.confirm(`Xác nhận ${actionLabel} ${selected.sampleId}?`)) return;
+    setProcessingQcMessage("Đang lưu quyết định Role 2...");
+    const response = await fetch("/api/processing/qc-queue", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken },
+      body: JSON.stringify({
+        sampleId: selected.sampleId,
+        expectedUpdatedAt: selected.updatedAt,
+        decision: processingQcDecision,
+        rejectionReason: processingQcDecision === "CONFIRM_REJECTED" ? processingQcRejectionReason : null,
+        decisionNote: processingQcDecisionNote
+      })
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload?.success) { setProcessingQcMessage(payload?.message || "Không lưu được quyết định Role 2."); return; }
+    setProcessingQcMessage(payload.message || `Đã chốt ${payload.sampleId}.`);
+    setProcessingQcRejectionReason("");
+    await loadProcessingQc();
+  };
+
   const counts = summary?.counts ?? { validProcessed: 0, enoughAnnotations: 0, waitingAnnotations: 0, qcPass: 0, qcReview: 0, qcReject: 0, openConflicts: 0, resolvedConflicts: 0, finalReady: 0, decisions: 0 };
   const rows = summary?.samples ?? [];
   const readyRows = rows.filter((item) => item.hasEnoughSubmissions);
   const conflictRows = rows.filter((item) => item.conflictStatus === "OPEN" || item.qcStatus === "REVIEW");
   const finalRows = rows.filter((item) => item.finalReady);
   const selectedConflict = conflictRows.find((item) => item.conflictId === selectedConflictId) ?? conflictRows[0] ?? null;
+  const processingQcCounts = processingQc?.counts ?? { pending: 0, pendingReview: 0, pendingRejected: 0, downstreamLocked: 0, resolved: 0 };
+  const processingQcRows = processingQc?.pending ?? [];
+  const selectedProcessingQc = processingQcRows.find((item) => item.sampleId === selectedProcessingQcSampleId) ?? processingQcRows[0] ?? null;
+
+  useEffect(() => {
+    if (!selectedProcessingQc) return;
+    setProcessingQcDecision(selectedProcessingQc.overallStatus === "REJECTED" ? "CONFIRM_REJECTED" : "APPROVE_VALID");
+    setProcessingQcRejectionReason(selectedProcessingQc.rejectionReason ?? "");
+  }, [selectedProcessingQc?.sampleId]);
 
   return (
     <>
@@ -4493,14 +4595,15 @@ function QualityPanel({ accessToken, profile }: { accessToken?: string; profile?
       <section className="grid gap-4">
         <Card>
           <CardHeader className="items-start gap-3">
-            <div><CardTitle>QC & phân xử</CardTitle><p className="mt-2 text-sm leading-6 text-slate-500">Kiểm đồng thuận nhãn, mở conflict, chốt phân xử và khóa mẫu sẵn sàng final.</p></div>
-            <div className="flex flex-wrap gap-2"><Button type="button" onClick={loadQcSummary} disabled={!accessToken || isQcLoading} className="min-h-10 bg-white px-4 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{isQcLoading ? "Đang tải" : "Làm mới"}</Button>{isManagerView ? <Button type="button" onClick={runQc} disabled={!accessToken} className="min-h-10 px-4 text-xs">Chạy QC</Button> : null}</div>
+            <div><CardTitle>QC & phân xử</CardTitle><p className="mt-2 text-sm leading-6 text-slate-500">Duyệt REVIEW/REJECT của Role 2, kiểm đồng thuận nhãn Role 3 và chốt dữ liệu final.</p></div>
+            <div className="flex flex-wrap gap-2"><Button type="button" onClick={() => { void loadQcSummary(); void loadProcessingQc(); }} disabled={!accessToken || isQcLoading || isProcessingQcLoading} className="min-h-10 bg-white px-4 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{isQcLoading || isProcessingQcLoading ? "Đang tải" : "Làm mới"}</Button>{isManagerView ? <Button type="button" onClick={runQc} disabled={!accessToken} className="min-h-10 px-4 text-xs">Chạy QC nhãn</Button> : null}</div>
           </CardHeader>
           <CardContent className="grid gap-4">
-            <div className="grid gap-3 md:grid-cols-5"><CollectionMetric label="Đủ nhãn" value={counts.enoughAnnotations.toLocaleString("vi-VN")} note="Mẫu đạt 2/3 annotator" /><CollectionMetric label="PASS" value={counts.qcPass.toLocaleString("vi-VN")} note="Có thể vào final" /><CollectionMetric label="REVIEW" value={counts.qcReview.toLocaleString("vi-VN")} note="Cần phân xử" /><CollectionMetric label="Conflict" value={counts.openConflicts.toLocaleString("vi-VN")} note="Case đang mở" /><CollectionMetric label="Final-ready" value={counts.finalReady.toLocaleString("vi-VN")} note="Đủ điều kiện xuất" /></div>
+            <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">{isManagerView ? <CollectionMetric label="Role 2 chờ duyệt" value={processingQcCounts.pending.toLocaleString("vi-VN")} note={`${processingQcCounts.pendingReview} REVIEW · ${processingQcCounts.pendingRejected} REJECTED`} /> : null}<CollectionMetric label="Đủ nhãn" value={counts.enoughAnnotations.toLocaleString("vi-VN")} note="Mẫu đạt 2/3 annotator" /><CollectionMetric label="PASS" value={counts.qcPass.toLocaleString("vi-VN")} note="Có thể vào final" /><CollectionMetric label="REVIEW nhãn" value={counts.qcReview.toLocaleString("vi-VN")} note="Cần phân xử" /><CollectionMetric label="Conflict" value={counts.openConflicts.toLocaleString("vi-VN")} note="Case đang mở" /><CollectionMetric label="Final-ready" value={counts.finalReady.toLocaleString("vi-VN")} note="Đủ điều kiện xuất" /></div>
             {qcMessage ? <div className="rounded-2xl bg-white px-4 py-3 text-sm font-semibold text-slate-600 shadow-sm ring-1 ring-slate-100">{qcMessage}</div> : null}
-            <div className="flex flex-wrap gap-2">{[{ id: "overview", label: "Tổng quan" }, { id: "ready", label: "Mẫu cần QC" }, { id: "conflict", label: "Conflict" }, { id: "final", label: "Sẵn sàng final" }].map((tab) => <button key={tab.id} type="button" onClick={() => setQcTab(tab.id as typeof qcTab)} className={cn("rounded-full px-4 py-2 text-xs font-black transition", qcTab === tab.id ? "bg-primary text-white shadow-sm" : "bg-slate-100 text-slate-600 hover:bg-slate-200")}>{tab.label}</button>)}</div>
+            <div className="flex flex-wrap gap-2">{[{ id: "overview", label: "Tổng quan" }, ...(isManagerView ? [{ id: "processing", label: `Duyệt Role 2 (${processingQcCounts.pending})` }] : []), { id: "ready", label: "Mẫu cần QC nhãn" }, { id: "conflict", label: "Conflict nhãn" }, { id: "final", label: "Sẵn sàng final" }].map((tab) => <button key={tab.id} type="button" onClick={() => setQcTab(tab.id as typeof qcTab)} className={cn("rounded-full px-4 py-2 text-xs font-black transition", qcTab === tab.id ? "bg-primary text-white shadow-sm" : "bg-slate-100 text-slate-600 hover:bg-slate-200")}>{tab.label}</button>)}</div>
             {qcTab === "overview" ? <div className="grid gap-3 md:grid-cols-3"><QcInfoCard title="Coverage" value={counts.validProcessed ? Math.round((counts.enoughAnnotations / counts.validProcessed) * 100) + "%" : "0%"} note={counts.waitingAnnotations + " mẫu còn thiếu annotator"} /><QcInfoCard title="Phân xử" value={counts.decisions.toLocaleString("vi-VN")} note={counts.resolvedConflicts + " conflict đã đóng"} /><QcInfoCard title="Đường ra" value={counts.finalReady.toLocaleString("vi-VN")} note="Ghi vào final_dataset_records khi export" /></div> : null}
+            {qcTab === "processing" && isManagerView ? <section className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]"><ProcessingQcTable rows={processingQcRows} selectedSampleId={selectedProcessingQc?.sampleId ?? ""} onSelect={setSelectedProcessingQcSampleId} /><Card className="p-4"><div className="flex items-start justify-between gap-2"><div><h3 className="font-black text-slate-950">Quyết định Role 2</h3><p className="mt-1 text-xs font-semibold text-slate-500">Guide 02 trang 27–29: nhóm trưởng duyệt trường hợp tranh luận.</p></div><Badge className="bg-amber-50 text-amber-700">{processingQcCounts.downstreamLocked} khóa</Badge></div>{processingQcMessage ? <div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs font-semibold text-slate-600">{processingQcMessage}</div> : null}{selectedProcessingQc ? <div className="mt-3 grid gap-3"><div className="rounded-xl bg-slate-50 p-3"><b className="font-mono text-xs text-blue-700">{selectedProcessingQc.sampleId} · {selectedProcessingQc.rawId}</b><p className="mt-2 text-sm font-bold leading-6 text-slate-900">{selectedProcessingQc.headlineAnnotation || selectedProcessingQc.headlineRaw}</p><p className="mt-2 text-xs font-semibold text-slate-500">{selectedProcessingQc.sourceId} · {selectedProcessingQc.category} · {selectedProcessingQc.processorCode}</p>{selectedProcessingQc.canonicalUrl ? <a href={selectedProcessingQc.canonicalUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-blue-600">Mở bài gốc <ExternalLink className="h-3.5 w-3.5" /></a> : null}</div><div className="grid grid-cols-2 gap-2 text-xs">{[["Text", selectedProcessingQc.textQualityStatus], ["Image", selectedProcessingQc.imageQualityStatus], ["Metadata", selectedProcessingQc.metadataQualityStatus], ["Duplicate", selectedProcessingQc.duplicateStatus]].map(([label, value]) => <div key={label} className={cn("rounded-xl p-2 font-bold", qcValueClass(value))}>{label}: {value}</div>)}</div><div className="rounded-xl bg-amber-50 p-3 text-xs font-semibold leading-5 text-amber-800">{selectedProcessingQc.processingNote || "Chưa có processing_note."}</div>{selectedProcessingQc.downstreamLocked ? <div className="rounded-xl bg-rose-50 p-3 text-xs font-bold text-rose-700">Mẫu đã có dữ liệu Role 3/QC nên chỉ được xem, không được sửa tại đây.</div> : <><label className="grid gap-1 text-xs font-bold text-slate-500">Quyết định<select value={processingQcDecision} onChange={(event) => setProcessingQcDecision(event.target.value as typeof processingQcDecision)} className="h-10 rounded-lg border border-input bg-white px-3 text-sm font-semibold text-slate-800"><option value="APPROVE_VALID">Duyệt thành VALID</option><option value="CONFIRM_REJECTED">Xác nhận REJECTED</option></select></label>{processingQcDecision === "CONFIRM_REJECTED" ? <label className="grid gap-1 text-xs font-bold text-slate-500">rejection_reason<select value={processingQcRejectionReason} onChange={(event) => setProcessingQcRejectionReason(event.target.value)} className="h-10 rounded-lg border border-input bg-white px-3 text-sm font-semibold text-slate-800"><option value="">Chọn mã lý do</option>{REJECTION_REASONS.map((reason) => <option key={reason} value={reason}>{reason}</option>)}</select></label> : null}<ManualTextarea label="decision_note" value={processingQcDecisionNote} onChange={setProcessingQcDecisionNote} placeholder="Ghi căn cứ đã kiểm tra và quyết định cuối." /><Button type="button" onClick={decideProcessingQc} disabled={!processingQcDecisionNote.trim()} className="w-full">Lưu quyết định Role 2</Button></>}</div> : <div className="mt-3 rounded-xl bg-slate-50 p-4 text-sm font-semibold text-slate-500">Không còn mẫu Role 2 chờ duyệt.</div>}</Card></section> : null}
             {qcTab === "ready" ? <QcSampleTable rows={readyRows} empty="Không có mẫu đủ nhãn." /> : null}
             {qcTab === "conflict" ? <section className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]"><QcSampleTable rows={conflictRows} empty="Không có conflict." /><Card className="p-4"><h3 className="font-black text-slate-950">Phân xử</h3><label className="mt-3 grid gap-1 text-xs font-bold text-slate-500">Conflict<select value={selectedConflictId} onChange={(event) => setSelectedConflictId(event.target.value)} className="h-10 rounded-lg border border-input bg-white px-3 text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-ring"><option value="">Chọn conflict</option>{conflictRows.filter((item) => item.conflictId).map((item) => <option key={item.conflictId ?? item.sampleId} value={item.conflictId ?? ""}>{item.sampleId} {"·"} {item.issueType ?? item.conflictStatus}</option>)}</select></label><div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs font-semibold leading-5 text-slate-600">{selectedConflict ? selectedConflict.headline : "--"}</div><textarea value={decisionNote} onChange={(event) => setDecisionNote(event.target.value)} className="mt-3 min-h-24 w-full rounded-xl border border-input bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-ring" /><Button type="button" onClick={adjudicateConflict} disabled={!isManagerView || !selectedConflictId} className="mt-3 w-full">Lưu phân xử</Button></Card></section> : null}
             {qcTab === "final" ? <QcSampleTable rows={finalRows} empty="Không có mẫu final-ready." /> : null}
@@ -4518,6 +4621,17 @@ function QcInfoCard({ title, value, note }: { title: string; value: string; note
 function QcSampleTable({ rows, empty }: { rows: QcSampleRow[]; empty: string }) {
   if (!rows.length) return <div className="rounded-2xl bg-slate-50 p-6 text-center text-sm font-semibold text-slate-500">{empty}</div>;
   return <div className="dashboard-table-wrap reference-scrollbar"><table className="w-full min-w-[56rem] text-sm"><thead><tr className="border-b text-left text-xs text-slate-500"><th className="py-3">Sample</th><th>Headline</th><th>Nguồn</th><th>Category</th><th>Nhãn</th><th>QC</th><th>Conflict</th></tr></thead><tbody>{rows.map((row) => <tr key={row.sampleId} className="border-b border-slate-100"><td className="py-3 font-mono text-xs font-bold text-blue-700">{row.sampleId}</td><td className="max-w-[24rem] truncate font-semibold text-slate-800">{row.headline}</td><td>{row.sourceId}</td><td>{row.category}</td><td>{row.submittedCount}/{row.requiredAnnotators}</td><td><Badge className={row.qcStatus === "PASS" ? "bg-emerald-50 text-emerald-700" : row.qcStatus === "REVIEW" ? "bg-amber-50 text-amber-700" : row.qcStatus === "REJECT" ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-600"}>{row.qcStatus ?? "WAIT"}</Badge></td><td><Badge className={row.conflictStatus === "OPEN" ? "bg-amber-50 text-amber-700" : row.conflictStatus === "RESOLVED" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}>{row.conflictStatus ?? "--"}</Badge></td></tr>)}</tbody></table></div>;
+}
+
+function qcValueClass(value: string) {
+  if (["VALID", "PASS", "UNIQUE"].includes(value)) return "bg-emerald-50 text-emerald-700";
+  if (["REJECTED", "REJECT", "DUPLICATE"].includes(value)) return "bg-rose-50 text-rose-700";
+  return "bg-amber-50 text-amber-700";
+}
+
+function ProcessingQcTable({ rows, selectedSampleId, onSelect }: { rows: ProcessingQcRow[]; selectedSampleId: string; onSelect: (sampleId: string) => void }) {
+  if (!rows.length) return <div className="rounded-2xl bg-slate-50 p-6 text-center text-sm font-semibold text-slate-500">Không còn mẫu Role 2 chờ duyệt.</div>;
+  return <div className="dashboard-table-wrap reference-scrollbar"><table className="w-full min-w-[62rem] text-sm"><thead><tr className="border-b text-left text-xs text-slate-500"><th className="py-3">Sample / raw</th><th>Headline</th><th>Nguồn</th><th>Processor</th><th>Text</th><th>Image</th><th>Metadata</th><th>Kết luận</th><th>Khóa</th></tr></thead><tbody>{rows.map((row) => <tr key={row.sampleId} onClick={() => onSelect(row.sampleId)} className={cn("cursor-pointer border-b border-slate-100 transition hover:bg-blue-50/60", selectedSampleId === row.sampleId ? "bg-blue-50" : "bg-white")}><td className="py-3"><b className="block font-mono text-xs text-blue-700">{row.sampleId}</b><span className="mt-1 block font-mono text-[0.68rem] text-slate-500">{row.rawId}</span></td><td className="max-w-[22rem] truncate font-semibold text-slate-800">{row.headlineAnnotation || row.headlineRaw}</td><td>{row.sourceId}</td><td>{row.processorCode}</td><td><Badge className={qcValueClass(row.textQualityStatus)}>{row.textQualityStatus}</Badge></td><td><Badge className={qcValueClass(row.imageQualityStatus)}>{row.imageQualityStatus}</Badge></td><td><Badge className={qcValueClass(row.metadataQualityStatus)}>{row.metadataQualityStatus}</Badge></td><td><Badge className={qcValueClass(row.overallStatus)}>{row.overallStatus}</Badge></td><td><Badge className={row.downstreamLocked ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}>{row.downstreamLocked ? "Role 3" : "Có thể duyệt"}</Badge></td></tr>)}</tbody></table></div>;
 }
 
 function AdjudicationPanel() {

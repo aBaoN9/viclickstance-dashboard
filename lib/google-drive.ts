@@ -543,15 +543,15 @@ export async function uploadProcessedSampleToDrive(input: ProcessedDriveSnapshot
   const reportsFolder = await ensureDriveFolderPath("03_Processed_Data/08_Processing_Reports");
   const files: DriveFile[] = [];
 
-  files.push(await createTextFile(recordsFolder.id, `${input.runCode}_${input.sampleId}_master_processed_v0.1.csv`, recordToCsv(input.processedRow)));
+  files.push(await createOrUpdateTextFile(recordsFolder.id, `${input.runCode}_${input.sampleId}_master_processed_v0.1.csv`, recordToCsv(input.processedRow)));
 
   if (input.overallStatus === "VALID" && input.annotationReadyRow) {
-    files.push(await createTextFile(annotationReadyFolder.id, `${input.runCode}_${input.sampleId}_master_annotation_ready.csv`, recordToCsv(input.annotationReadyRow)));
+    files.push(await createOrUpdateTextFile(annotationReadyFolder.id, `${input.runCode}_${input.sampleId}_master_annotation_ready.csv`, recordToCsv(input.annotationReadyRow)));
   }
 
   if (input.overallStatus !== "VALID" && input.issueRow) {
     const reportName = input.overallStatus === "REJECTED" ? `${input.runCode}_${input.rawId}_Rejection_Report.csv` : `${input.runCode}_${input.rawId}_processing_issue_log.csv`;
-    files.push(await createTextFile(reportsFolder.id, reportName, recordToCsv(input.issueRow)));
+    files.push(await createOrUpdateTextFile(reportsFolder.id, reportName, recordToCsv(input.issueRow)));
   }
 
   return { basePath, recordsFolder, annotationReadyFolder, reportsFolder, files };
