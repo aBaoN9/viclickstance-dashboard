@@ -30,7 +30,7 @@ function groupBy<T extends Record<string, any>>(rows: T[], key: keyof T) {
 }
 
 function codeFromProfile(profile: AnyRow | null | undefined) {
-  return profile?.full_name?.match(/^([A-Z]d{2})/i)?.[1]?.toUpperCase() ?? profile?.full_name ?? "--";
+  return profile?.full_name?.match(/^([A-Z]\d{2})\b/i)?.[1]?.toUpperCase() ?? profile?.full_name ?? "--";
 }
 
 export async function loadQcWorkspaceData() {
