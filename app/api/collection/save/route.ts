@@ -5,6 +5,7 @@ import { z } from "zod";
 import { fetchArticlePage } from "@/lib/article-page-fetch";
 import { isAppRole } from "@/lib/auth-roles";
 import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
+import { acquireCollectionBatchSaveLock, CollectionSaveBusyError } from "@/lib/collection-save-lock";
 import { normalizeGuideUrl, publicationMonthInVietnam, rawIdIdentity } from "@/lib/collection-guide-validation";
 import { maintenanceResponseForRole } from "@/lib/maintenance";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -66,7 +67,11 @@ async function requireCollectionSaveRole(request: Request) {
   const maintenanceResponse = await maintenanceResponseForRole(request, profile.role);
   if (maintenanceResponse) return { response: maintenanceResponse };
 
-  return { userId: userData.user.id };
+  return {
+    userId: userData.user.id,
+    role: profile.role,
+    memberCode: userData.user.email?.split("@")[0]?.trim().toUpperCase() ?? ""
+  };
 }
 
 function missingColumnName(message: string) {
@@ -207,17 +212,72 @@ export async function POST(request: Request) {
     return Response.json({ success: false, message: "Thiếu raw_id." }, { status: 400 });
   }
 
+  let releaseBatchSaveLock: (() => Promise<void>) | null = null;
+  try {
+    releaseBatchSaveLock = await acquireCollectionBatchSaveLock(selectedBatch.id);
+  } catch (error) {
+    if (error instanceof CollectionSaveBusyError) {
+      return Response.json({ success: false, code: "COLLECTION_SAVE_BUSY", message: error.message }, { status: 409 });
+    }
+    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không khóa được batch trước khi lưu." }, { status: 500 });
+  }
+
   let insertedRawId: string | null = null;
+  let slotCommitted = false;
 
   try {
     const { data: existingBatch, error: existingBatchError } = await supabaseAdmin!
       .from("collection_batches")
-      .select("crawl_batch_id, source_id, batch_month, project_category, status")
+      .select("crawl_batch_id, source_id, batch_month, project_category, target_count, next_sequence, assignee_code, status, range_start, range_end")
       .eq("crawl_batch_id", selectedBatch.id)
       .maybeSingle();
     if (existingBatchError) throw existingBatchError;
-    if (isCollectionLocked(existingBatch?.status)) {
+    if (!existingBatch) {
+      return Response.json({ success: false, code: "BATCH_NOT_FOUND", message: "Batch không còn tồn tại. Hãy tải lại danh sách batch." }, { status: 404 });
+    }
+    const normalizedBatchStatus = normalizeCollectionStatus(existingBatch.status);
+    if (isCollectionLocked(normalizedBatchStatus)) {
       return Response.json({ success: false, message: "Batch này đã gửi sang Xử lý, không thể lưu thêm raw." }, { status: 409 });
+    }
+    if (normalizedBatchStatus !== "OPEN" && normalizedBatchStatus !== "IN_PROGRESS" && normalizedBatchStatus !== "NEED_MORE") {
+      return Response.json({ success: false, code: "BATCH_NOT_WRITABLE", message: `Batch đang ở trạng thái ${existingBatch.status}, không thể lưu thêm raw.` }, { status: 409 });
+    }
+    if (!Number.isInteger(existingBatch.range_start) || !Number.isInteger(existingBatch.range_end)) {
+      return Response.json({ success: false, code: "BATCH_RANGE_MISSING", message: "Batch chưa có dải raw_id hợp lệ. Hãy báo PM kiểm tra cấu hình batch." }, { status: 409 });
+    }
+    if (existingBatch.range_end - existingBatch.range_start + 1 !== existingBatch.target_count) {
+      return Response.json({ success: false, code: "BATCH_RANGE_INVALID", message: "Số slot và target của batch không khớp. Hệ thống đã chặn lưu để tránh sai raw_id." }, { status: 409 });
+    }
+    if (existingBatch.source_id !== selectedBatch.sourceId || existingBatch.batch_month !== selectedBatch.month || existingBatch.project_category !== selectedBatch.category || existingBatch.target_count !== selectedBatch.target || existingBatch.assignee_code !== selectedBatch.assignee) {
+      return Response.json({ success: false, code: "BATCH_CONFIG_MISMATCH", message: "Thông tin source/tháng/category/target/người làm không khớp batch đã giao. Hãy tải lại batch trước khi lưu." }, { status: 409 });
+    }
+    if (auth.role === "COLLECTION_MEMBER" && auth.memberCode !== existingBatch.assignee_code.toUpperCase()) {
+      return Response.json({ success: false, code: "BATCH_ASSIGNEE_MISMATCH", message: `Batch này được giao cho ${existingBatch.assignee_code}, tài khoản hiện tại không được lưu vào batch này.` }, { status: 403 });
+    }
+
+    const serverSequence = existingBatch.next_sequence;
+    if (!Number.isInteger(serverSequence) || serverSequence < existingBatch.range_start) {
+      return Response.json({ success: false, code: "BATCH_SEQUENCE_INVALID", message: "next_sequence của batch không hợp lệ. Hệ thống đã chặn lưu để bảo vệ raw_id." }, { status: 409 });
+    }
+    if (serverSequence > existingBatch.range_end) {
+      return Response.json({ success: false, code: "BATCH_FULL", message: "Batch đã đủ slot, không thể lưu thêm raw." }, { status: 409 });
+    }
+    if (nextSequence !== serverSequence) {
+      return Response.json({ success: false, code: "COLLECTION_SLOT_STALE", nextSequence: serverSequence, message: `Slot đang mở đã cũ. Slot hợp lệ hiện tại là ${serverSequence}; hãy tải lại batch rồi mở đúng slot.` }, { status: 409 });
+    }
+
+    const { count: savedRawCount, error: savedRawCountError } = await supabaseAdmin!
+      .from("raw_articles")
+      .select("raw_id", { count: "exact", head: true })
+      .eq("crawl_batch_id", existingBatch.crawl_batch_id);
+    if (savedRawCountError) throw savedRawCountError;
+    if ((savedRawCount ?? 0) >= existingBatch.target_count) {
+      return Response.json({ success: false, code: "BATCH_FULL", message: "Batch đã đủ số raw theo target, không thể lưu thêm." }, { status: 409 });
+    }
+
+    const expectedRawId = `VCS_${existingBatch.source_id}_${existingBatch.batch_month.replace("-", "")}_${String(serverSequence).padStart(5, "0")}`;
+    if (rawId !== expectedRawId) {
+      return Response.json({ success: false, code: "RAW_ID_SLOT_MISMATCH", expectedRawId, nextSequence: serverSequence, message: `raw_id phải là ${expectedRawId} theo slot hiện tại của batch.` }, { status: 409 });
     }
 
     const { data: configuredSource, error: configuredSourceError } = await supabaseAdmin!
@@ -244,10 +304,6 @@ export async function POST(request: Request) {
     }
     if (!sourceCategoryAllowed(selectedBatch.sourceId, selectedBatch.category)) {
       return Response.json({ success: false, code: "SOURCE_CATEGORY_NOT_ALLOWED", message: "Category này không nằm trong ma trận nguồn-category đã duyệt theo guide." }, { status: 409 });
-    }
-
-    if (existingBatch && (existingBatch.source_id !== selectedBatch.sourceId || existingBatch.batch_month !== selectedBatch.month || existingBatch.project_category !== selectedBatch.category)) {
-      return Response.json({ success: false, code: "BATCH_CONFIG_MISMATCH", message: "Thông tin source/tháng/category không khớp batch đã giao. Hãy tải lại batch trước khi lưu." }, { status: 409 });
     }
 
     const sourceId = stringValue(article.source_id);
@@ -278,6 +334,12 @@ export async function POST(request: Request) {
     if (rawIdentity.month !== selectedBatch.month) {
       return Response.json({ success: false, code: "RAW_ID_MONTH_MISMATCH", message: `raw_id đang mang tháng ${rawIdentity.month}, batch yêu cầu ${selectedBatch.month}.` }, { status: 409 });
     }
+    if (Number(rawIdentity.sequence) !== serverSequence) {
+      return Response.json({ success: false, code: "RAW_ID_SEQUENCE_MISMATCH", expectedRawId, nextSequence: serverSequence, message: `Số thứ tự raw_id phải là ${serverSequence} theo slot hiện tại.` }, { status: 409 });
+    }
+    if (stringValue(article.collector_id).toUpperCase() !== existingBatch.assignee_code.toUpperCase()) {
+      return Response.json({ success: false, code: "COLLECTOR_ID_MISMATCH", message: `collector_id phải giữ nguyên là ${existingBatch.assignee_code} theo batch được giao.` }, { status: 409 });
+    }
     if (!publishMonth) {
       return Response.json({ success: false, code: "PUBLISH_DATETIME_INVALID", message: "Ngày xuất bản không hợp lệ, chưa thể xác định tháng bài báo." }, { status: 409 });
     }
@@ -298,24 +360,6 @@ export async function POST(request: Request) {
     if (duplicateRaw) {
       return Response.json({ success: false, code: "DUPLICATE_CANONICAL_URL", message: `URL này đã được lưu ở ${duplicateRaw.raw_id}. Không tạo raw trùng.` }, { status: 409 });
     }
-    const batchPayload = {
-      crawl_batch_id: selectedBatch.id,
-      source_id: selectedBatch.sourceId,
-      batch_month: selectedBatch.month,
-      project_category: selectedBatch.category,
-      target_count: selectedBatch.target,
-      next_sequence: nextSequence,
-      assignee_code: selectedBatch.assignee,
-      status: existingBatch?.status ?? "OPEN"
-    };
-
-    if (!existingBatch) {
-      const { error: batchError } = await supabaseAdmin!
-        .from("collection_batches")
-        .insert(batchPayload);
-      if (batchError) throw batchError;
-    }
-
     const month = selectedBatch.month;
     const requestedImageExtension = stringValue(image.image_extension || stringValue(article.image_file_name).split(".").pop() || imageUpload?.mimeType?.split("/").pop()).replace(/^\./, "").toLowerCase();
     const preparedImageUpload = imageUpload ? await prepareUploadedImage(imageUpload, requestedImageExtension) : null;
@@ -406,11 +450,21 @@ export async function POST(request: Request) {
     const { error: logError } = await supabaseAdmin!.from("crawl_logs").insert(logPayload);
     if (logError) throw logError;
 
-    const nextBatchSequence = nextSequence + 1;
-    await supabaseAdmin!
+    const nextBatchSequence = serverSequence + 1;
+    const { data: updatedBatch, error: updateBatchError } = await supabaseAdmin!
       .from("collection_batches")
       .update({ next_sequence: nextBatchSequence })
-      .eq("crawl_batch_id", selectedBatch.id);
+      .eq("crawl_batch_id", selectedBatch.id)
+      .eq("next_sequence", serverSequence)
+      .select("crawl_batch_id, next_sequence")
+      .maybeSingle();
+    if (updateBatchError) throw updateBatchError;
+    if (!updatedBatch || updatedBatch.next_sequence !== nextBatchSequence) {
+      throw new Error("Không chốt được slot raw_id vì batch vừa thay đổi. Dữ liệu chưa được lưu; hãy tải lại và thử lại.");
+    }
+    slotCommitted = true;
+    await releaseBatchSaveLock();
+    releaseBatchSaveLock = null;
 
     let driveResult: Awaited<ReturnType<typeof uploadCollectionRawToDrive>> | null = null;
     let driveWarning = "";
@@ -483,7 +537,9 @@ export async function POST(request: Request) {
         : `Đã ghi ${rawId} vào Supabase và Google Drive.${conversionNote ? ` ${conversionNote}` : ""}`
     });
   } catch (error) {
-    if (insertedRawId) {
+    if (insertedRawId && !slotCommitted) {
+      await supabaseAdmin!.from("crawl_logs").delete().eq("raw_id", insertedRawId);
+      await supabaseAdmin!.from("image_manifest").delete().eq("raw_id", insertedRawId);
       await supabaseAdmin!.from("raw_articles").delete().eq("raw_id", insertedRawId);
     }
 
@@ -491,6 +547,8 @@ export async function POST(request: Request) {
       success: false,
       message: error instanceof Error ? error.message : typeof error === "object" && error && "message" in error ? String((error as { message?: unknown }).message) : "Không lưu được raw sample vào Supabase."
     }, { status: 500 });
+  } finally {
+    await releaseBatchSaveLock?.();
   }
 }
 

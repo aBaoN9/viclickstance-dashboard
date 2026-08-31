@@ -1998,12 +1998,19 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
         body: JSON.stringify({ selectedBatch, nextSequence, rows, imageUpload })
       });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không lưu được raw sample.");
+      if (!response.ok || !payload?.success) {
+        const serverSequence = Number(payload?.nextSequence);
+        if (Number.isInteger(serverSequence) && serverSequence > 0) {
+          setBatchSequences((current) => ({ ...current, [selectedBatch.id]: serverSequence }));
+          setActiveCollectionSlotSequence(null);
+        }
+        throw new Error(payload?.message || "Không lưu được raw sample.");
+      }
 
       const status = (payload.imageDownloadStatus || rows.imageManifest.download_status) === "review" ? "Cần kiểm ảnh" : "Đã lưu";
       const driveInfo = payload.drive ? { ...payload.drive, driveWarning: payload.driveWarning || undefined } : payload.driveWarning ? { driveWarning: payload.driveWarning } : undefined;
       const nextSaved: SavedCollectionSample[] = [{
-        rawId: rawIdPreview,
+        rawId: payload.rawId || rawIdPreview,
         source: rows.articlesRaw.source_name || sourceId,
         files: payload.drive ? `Supabase + Drive (${payload.drive.fileCount ?? 0} file)` : "Supabase",
         status,
