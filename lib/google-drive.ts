@@ -8,11 +8,16 @@ type ServiceAccountKey = {
   token_uri?: string;
 };
 
-type DriveFile = {
+export type DriveFile = {
   id: string;
   name: string;
   mimeType?: string;
   webViewLink?: string;
+  webContentLink?: string;
+  size?: string;
+  modifiedTime?: string;
+  createdTime?: string;
+  fileExtension?: string;
 };
 
 
@@ -234,7 +239,7 @@ async function findChild(parentId: string, name: string, mimeType?: string) {
   if (mimeType) filters.push(`mimeType = '${mimeType}'`);
   const params = new URLSearchParams({
     q: filters.join(" and "),
-    fields: "files(id,name,mimeType,webViewLink)",
+    fields: "files(id,name,mimeType,webViewLink,webContentLink,size,modifiedTime,createdTime,fileExtension)",
     pageSize: "1",
     supportsAllDrives: "true",
     includeItemsFromAllDrives: "true"
@@ -292,6 +297,65 @@ export async function auditDrivePaths(paths: string[]): Promise<DriveAuditItem[]
     }
   }
   return results;
+}
+
+const projectRootZones = new Set(["00_Management", "00_Project_Management", "01_Documents", "02_Raw_Data", "03_Processed_Data", "04_Annotation", "05_Quality_Control", "06_Final_Dataset", "07_Archive"]);
+
+function normalizeProjectDrivePath(path: string) {
+  const normalized = path.replaceAll("\\", "/").split("/").map((part) => part.trim()).filter(Boolean);
+  if (normalized.some((part) => part === "." || part === "..")) throw new Error("Đường dẫn Drive không hợp lệ.");
+  if (normalized.length && !projectRootZones.has(normalized[0])) throw new Error("Đường dẫn nằm ngoài vùng dự án cho phép.");
+  return normalized.join("/");
+}
+
+export async function listProjectDriveFolder(path = "") {
+  const safePath = normalizeProjectDrivePath(path);
+  const rootFolderId = process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID ?? "";
+  if (!rootFolderId) throw new Error("GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.");
+  const folder = safePath ? await findDriveFileByPath(safePath, rootFolderId) : await driveFetch<DriveFile>(DRIVE_API_BASE + "/files/" + rootFolderId + "?fields=id,name,mimeType,webViewLink,webContentLink,size,modifiedTime,createdTime,fileExtension&supportsAllDrives=true");
+  if (!folder) throw new Error("Không tìm thấy thư mục Drive.");
+  if (folder.mimeType !== FOLDER_MIME) throw new Error("Đường dẫn không phải thư mục.");
+  const items: DriveFile[] = [];
+  let pageToken = "";
+  do {
+    const params = new URLSearchParams({
+      q: "'" + folder.id + "' in parents and trashed = false",
+      fields: "nextPageToken,files(id,name,mimeType,webViewLink,webContentLink,size,modifiedTime,createdTime,fileExtension)",
+      pageSize: "1000",
+      orderBy: "folder,name",
+      supportsAllDrives: "true",
+      includeItemsFromAllDrives: "true"
+    });
+    if (pageToken) params.set("pageToken", pageToken);
+    const result = await driveFetch<{ files: DriveFile[]; nextPageToken?: string }>(DRIVE_API_BASE + "/files?" + params.toString());
+    items.push(...result.files);
+    pageToken = result.nextPageToken ?? "";
+  } while (pageToken);
+  const visibleItems = safePath ? items : items.filter((item) => projectRootZones.has(item.name));
+  return { path: safePath, folder, items: visibleItems.map((item) => ({ ...item, path: safePath ? safePath + "/" + item.name : item.name, isFolder: item.mimeType === FOLDER_MIME })) };
+}
+
+export async function previewProjectDriveFile(path: string) {
+  const safePath = normalizeProjectDrivePath(path);
+  if (!safePath) throw new Error("Chọn một file để xem trước.");
+  const file = await findDriveFileByPath(safePath);
+  if (!file) throw new Error("Không tìm thấy file Drive.");
+  if (file.mimeType === FOLDER_MIME) throw new Error("Đường dẫn đang trỏ tới thư mục.");
+  const size = Number(file.size ?? 0);
+  const extension = (file.fileExtension ?? file.name.split(".").pop() ?? "").toLowerCase();
+  const textExtensions = new Set(["csv", "tsv", "json", "txt", "md", "html", "htm", "xml", "log"]);
+  const isGoogleDocument = Boolean(file.mimeType?.startsWith("application/vnd.google-apps."));
+  if (isGoogleDocument || size > 4_000_000) return { file, path: safePath, previewType: "metadata" as const, truncated: size > 4_000_000 };
+  if (file.mimeType?.startsWith("image/")) {
+    const buffer = await driveBufferFetch(DRIVE_API_BASE + "/files/" + file.id + "?alt=media&supportsAllDrives=true");
+    return { file, path: safePath, previewType: "image" as const, dataUrl: "data:" + file.mimeType + ";base64," + buffer.toString("base64"), truncated: false };
+  }
+  if (textExtensions.has(extension) || file.mimeType?.startsWith("text/") || file.mimeType === "application/json") {
+    const text = await driveTextFetch(DRIVE_API_BASE + "/files/" + file.id + "?alt=media&supportsAllDrives=true");
+    const limit = 500_000;
+    return { file, path: safePath, previewType: "text" as const, text: text.slice(0, limit), truncated: text.length > limit };
+  }
+  return { file, path: safePath, previewType: "metadata" as const, truncated: false };
 }
 export async function ensureDriveFolderPath(path: string, rootFolderId = process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID ?? "") {
   if (!rootFolderId) throw new Error("GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.");

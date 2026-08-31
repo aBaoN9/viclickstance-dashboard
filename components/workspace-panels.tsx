@@ -10,6 +10,7 @@ import { Progress } from "@/components/ui/progress";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { DashboardContent } from "@/components/dashboard-content";
 import { QualityControlWorkspace } from "@/components/quality-control-workspace";
+import { ProjectDataPreview } from "@/components/project-data-preview";
 import { ACTIVE_COLLECTION_SOURCES, APP_ROLES, APP_STATUSES, DATASET_SCHEMA, LEAD_SCOPES, OFFICIAL_CATEGORIES, OFFICIAL_SOURCES, PROCESSING_VERSIONS, REJECTION_REASONS, SOURCE_OF_TRUTH, STORAGE_PATHS, STRATEGY_LABELS, WORKFLOW } from "@/lib/viclickstance-schema";
 import { type AuthProfile } from "@/lib/auth-roles";
 import { annotationMembers, collectionMembers, processingMembers, projectMembers, type ProjectMember } from "@/lib/project-personnel";
@@ -5108,6 +5109,7 @@ function FinalDatasetPanel({ accessToken, profile }: { accessToken?: string; pro
           {["dataset_versions", "final_dataset_records", "export_jobs"].map((item) => <div key={item} className="rounded-2xl border border-slate-100 bg-white p-4 text-sm font-semibold shadow-sm">{item}</div>)}
         </CardContent>
       </Card>
+      <ProjectDataPreview accessToken={accessToken} profile={profile} />
     </>
   );
 }
