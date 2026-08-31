@@ -260,6 +260,7 @@ type SavedCollectionRecord = {
     drive_error?: string | null;
     drive_uploaded_at?: string | null;
     created_at?: string | null;
+    updated_at?: string | null;
   };
   image?: {
     image_url?: string | null;
@@ -372,6 +373,10 @@ function normalizeCollectionBatchStatus(status?: string | null) {
 
 function isCollectionBatchSent(status?: string | null) {
   return ["READY_FOR_PROCESSING", "PARTIAL_PROCESSING", "PROCESSING", "PROCESSED", "READY_FOR_ANNOTATION"].includes(normalizeCollectionBatchStatus(status));
+}
+
+function isCollectionBatchWritable(status?: string | null) {
+  return ["OPEN", "IN_PROGRESS", "NEED_MORE"].includes(normalizeCollectionBatchStatus(status));
 }
 
 function collectionBatchStatusLabel(status?: string | null) {
@@ -1096,6 +1101,9 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   const [savedRecordDraft, setSavedRecordDraft] = useState<Record<string, string>>({});
   const [savedRecordEditMessage, setSavedRecordEditMessage] = useState("");
   const [isSavingSavedRecordEdit, setIsSavingSavedRecordEdit] = useState(false);
+  const [savedRecordReplacementReason, setSavedRecordReplacementReason] = useState("");
+  const [savedRecordReplacementImage, setSavedRecordReplacementImage] = useState<File | null>(null);
+  const [savedRecordReplacementInputKey, setSavedRecordReplacementInputKey] = useState(0);
   const [confirmRawOpen, setConfirmRawOpen] = useState(false);
   const [confirmSubmitBatchOpen, setConfirmSubmitBatchOpen] = useState(false);
   const [isSubmittingBatch, setIsSubmittingBatch] = useState(false);
@@ -1154,22 +1162,63 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     setSavedRecordDraft((current) => ({ ...current, [field]: value }));
   };
 
+  const updateSavedRecordArticleUrl = (value: string) => {
+    setSavedRecordDraft((current) => {
+      const originalCanonical = normalizeArticleUrl(String(selectedSavedRecord?.raw.canonical_url ?? selectedSavedRecord?.raw.article_url ?? ""));
+      const currentCanonical = normalizeArticleUrl(current.canonical_url ?? "");
+      return {
+        ...current,
+        article_url: value,
+        canonical_url: !currentCanonical || currentCanonical === originalCanonical ? value : current.canonical_url
+      };
+    });
+  };
+
   useEffect(() => {
     setSavedRecordDraft(savedRecordToDraft(selectedSavedRecord));
     setIsSavedRecordEditing(false);
     setSavedRecordEditMessage("");
+    setSavedRecordReplacementReason("");
+    setSavedRecordReplacementImage(null);
+    setSavedRecordReplacementInputKey((current) => current + 1);
   }, [selectedSavedRecord?.raw.raw_id]);
 
   const handleSaveSavedRecordEdit = async () => {
     if (!selectedSavedRecord || !accessToken) return;
+    if (!selectedSavedRecord.raw.updated_at) {
+      setSavedRecordEditMessage("Raw thiếu mốc cập nhật an toàn. Hãy bấm Tải lại rồi thử lại.");
+      return;
+    }
+    const originalArticleUrl = normalizeArticleUrl(String(selectedSavedRecord.raw.article_url ?? ""));
+    const originalCanonicalUrl = normalizeArticleUrl(String(selectedSavedRecord.raw.canonical_url ?? selectedSavedRecord.raw.article_url ?? ""));
+    const nextArticleUrl = normalizeArticleUrl(savedRecordDraft.article_url ?? "");
+    const nextCanonicalUrl = normalizeArticleUrl(savedRecordDraft.canonical_url ?? savedRecordDraft.article_url ?? "");
+    const isReplacingArticle = nextArticleUrl !== originalArticleUrl || nextCanonicalUrl !== originalCanonicalUrl;
+    if (isReplacingArticle && savedRecordReplacementReason.trim().length < 10) {
+      setSavedRecordEditMessage("Thay bài cần ghi lý do ít nhất 10 ký tự.");
+      return;
+    }
+    if (isReplacingArticle && !savedRecordReplacementImage) {
+      setSavedRecordEditMessage("Thay bài cần tải ảnh chính của bài mới.");
+      return;
+    }
+    if (isReplacingArticle && !window.confirm(`Thay bài cho ${selectedSavedRecord.raw.raw_id}? raw_id, nguồn, tháng và category vẫn được giữ nguyên; bản cũ sẽ được backup trên Drive.`)) return;
     setIsSavingSavedRecordEdit(true);
-    setSavedRecordEditMessage("Đang lưu chỉnh sửa...");
+    setSavedRecordEditMessage(isReplacingArticle ? "Đang tải bài mới, backup bản cũ và đồng bộ Drive..." : "Đang lưu chỉnh sửa và đồng bộ Drive...");
     try {
+      const imageUpload = isReplacingArticle && savedRecordReplacementImage ? {
+        base64: await fileToBase64(savedRecordReplacementImage),
+        mimeType: savedRecordReplacementImage.type || "application/octet-stream",
+        originalName: savedRecordReplacementImage.name
+      } : null;
       const response = await fetch("/api/collection/raw-detail", {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
         body: JSON.stringify({
           rawId: selectedSavedRecord.raw.raw_id,
+          expectedUpdatedAt: selectedSavedRecord.raw.updated_at,
+          mode: isReplacingArticle ? "REPLACE_ARTICLE" : "PATCH",
+          replacementReason: isReplacingArticle ? savedRecordReplacementReason.trim() : "",
           raw: {
             headline_raw: savedRecordDraft.headline_raw,
             lead_raw: savedRecordDraft.lead_raw,
@@ -1195,7 +1244,8 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
             elapsed_ms: savedRecordDraft.elapsed_ms,
             crawler_version: savedRecordDraft.crawler_version,
             error_message: savedRecordDraft.error_message
-          }
+          },
+          imageUpload
         })
       });
       const payload = await response.json().catch(() => ({}));
@@ -1204,7 +1254,12 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
       setSelectedSavedRecord(nextRecord);
       setSavedRecords((records) => records.map((record) => record.raw.raw_id === nextRecord.raw.raw_id ? { ...record, ...nextRecord } : record));
       setIsSavedRecordEditing(false);
-      setSavedRecordEditMessage("Đã cập nhật raw trong Supabase.");
+      setSavedRecordReplacementReason("");
+      setSavedRecordReplacementImage(null);
+      setSavedRecordReplacementInputKey((current) => current + 1);
+      const backupNote = payload.backupPath ? ` Backup: ${payload.backupPath}.` : "";
+      const statusNote = payload.driveStatusWarning ? ` Cảnh báo trạng thái Drive: ${payload.driveStatusWarning}` : "";
+      setSavedRecordEditMessage(`${payload.message || "Đã cập nhật raw và đồng bộ Drive."}${backupNote}${statusNote}`);
       await loadSavedCollectionRecords();
       if (selectedBatch?.id) void runHandoffCheck(selectedBatch.id);
     } catch (error) {
@@ -2303,7 +2358,15 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     { id: "balance", label: "Cân đối" }
   ] as const satisfies ReadonlyArray<{ id: CollectionManagerView; label: string }>;
   const visibleCollectionTabs = selectedBatchViewingSaved && !isCollectionManagerView ? collectionTabs.filter((tab) => tab.id === "info" || tab.id === "saved") : selectedBatchStarted && !isCollectionManagerView ? collectionTabs : [];
-  const selectedSavedRecordLocked = Boolean(selectedSavedRecord && isCollectionBatchSent(selectedSavedRecord.batch?.status));
+  const selectedSavedRecordOwnedByViewer = Boolean(selectedSavedRecord && (isCollectionManagerView || String(selectedSavedRecord.raw.collector_id ?? "").toUpperCase() === String(activeMember?.code ?? "").toUpperCase()));
+  const selectedSavedRecordLocked = Boolean(selectedSavedRecord && (!isCollectionBatchWritable(selectedSavedRecord.batch?.status) || !selectedSavedRecordOwnedByViewer));
+  const selectedSavedRecordReplacingArticle = Boolean(selectedSavedRecord && (
+    normalizeArticleUrl(savedRecordDraft.article_url ?? "") !== normalizeArticleUrl(String(selectedSavedRecord.raw.article_url ?? ""))
+    || normalizeArticleUrl(savedRecordDraft.canonical_url ?? savedRecordDraft.article_url ?? "") !== normalizeArticleUrl(String(selectedSavedRecord.raw.canonical_url ?? selectedSavedRecord.raw.article_url ?? ""))
+  ));
+  const selectedSavedRecordLockMessage = selectedSavedRecord && !selectedSavedRecordOwnedByViewer
+    ? "Raw thuộc collector khác, bạn chỉ được xem lại."
+    : "Batch đã gửi xử lý hoặc đã khóa, raw chỉ được xem lại.";
 
   return (
     <>
@@ -2501,15 +2564,20 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
             <div>
               <p className="text-xs font-black uppercase tracking-wide text-sky-600">{"Chi tiết raw đã lưu"}</p>
               <h3 className="mt-1 break-all text-lg font-black text-slate-950">{selectedSavedRecord.raw.raw_id}</h3>
-              <p className="mt-1 text-xs font-semibold text-slate-500">{selectedSavedRecordLocked ? "Batch đã gửi xử lý, raw chỉ mở để xem lại." : isSavedRecordEditing ? "Đang sửa bản raw trong Supabase." : "Xem chi tiết raw đã lưu."}</p>
+              <p className="mt-1 text-xs font-semibold text-slate-500">{selectedSavedRecordLocked ? selectedSavedRecordLockMessage : isSavedRecordEditing ? "Đang sửa raw; hệ thống sẽ đồng bộ cả Supabase và Drive." : "Xem chi tiết raw đã lưu."}</p>
             </div>
             <div className="flex flex-wrap justify-end gap-2">
-              {selectedSavedRecordLocked ? <Badge className="bg-emerald-50 text-emerald-700">{"Chỉ xem"}</Badge> : isSavedRecordEditing ? <Button onClick={() => { setSavedRecordDraft(savedRecordToDraft(selectedSavedRecord)); setIsSavedRecordEditing(false); setSavedRecordEditMessage(""); }} disabled={isSavingSavedRecordEdit} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{"Hủy sửa"}</Button> : <Button onClick={() => setIsSavedRecordEditing(true)} className="h-9 bg-white px-3 text-xs text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50">{"Sửa raw"}</Button>}
-              {!selectedSavedRecordLocked && isSavedRecordEditing ? <Button onClick={handleSaveSavedRecordEdit} disabled={isSavingSavedRecordEdit} className="h-9 px-3 text-xs">{isSavingSavedRecordEdit ? "Đang lưu..." : "Lưu sửa"}</Button> : null}
+              {selectedSavedRecordLocked ? <Badge className="bg-emerald-50 text-emerald-700">{"Chỉ xem"}</Badge> : isSavedRecordEditing ? <Button onClick={() => { setSavedRecordDraft(savedRecordToDraft(selectedSavedRecord)); setSavedRecordReplacementReason(""); setSavedRecordReplacementImage(null); setSavedRecordReplacementInputKey((current) => current + 1); setIsSavedRecordEditing(false); setSavedRecordEditMessage(""); }} disabled={isSavingSavedRecordEdit} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{"Hủy sửa"}</Button> : <Button onClick={() => setIsSavedRecordEditing(true)} className="h-9 bg-white px-3 text-xs text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50">{"Sửa raw"}</Button>}
+              {!selectedSavedRecordLocked && isSavedRecordEditing ? <Button onClick={handleSaveSavedRecordEdit} disabled={isSavingSavedRecordEdit} className="h-9 px-3 text-xs">{isSavingSavedRecordEdit ? "Đang lưu..." : selectedSavedRecordReplacingArticle ? "Thay bài an toàn" : "Lưu sửa"}</Button> : null}
               <Button onClick={() => setSelectedSavedRecord(null)} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{"Đóng"}</Button>
             </div>
           </div>
           {savedRecordEditMessage ? <div className={cn("mt-4 rounded-2xl p-3 text-xs font-black", savedRecordEditMessage.startsWith("Đã") ? "bg-emerald-50 text-emerald-700" : savedRecordEditMessage.startsWith("Đang") ? "bg-sky-50 text-sky-700" : "bg-amber-50 text-amber-700")}>{savedRecordEditMessage}</div> : null}
+          {isSavedRecordEditing && selectedSavedRecordReplacingArticle ? <div className="mt-4 grid gap-3 rounded-2xl bg-amber-50 p-4 ring-1 ring-amber-200">
+            <div><p className="text-sm font-black text-amber-900">Đang thay sang bài báo khác</p><p className="mt-1 text-xs font-semibold leading-5 text-amber-800">Hệ thống giữ nguyên <code>raw_id</code>, nguồn, tháng và category; tải HTML/ảnh mới; backup bản cũ trên Drive. Chức năng bị khóa nếu raw đã sang Role 2.</p></div>
+            <label className="grid gap-1 text-xs font-bold text-amber-900"><span className="uppercase tracking-wide">Lý do thay bài</span><textarea value={savedRecordReplacementReason} onChange={(event) => setSavedRecordReplacementReason(event.target.value)} placeholder="Ví dụ: URL cũ sai bài hoặc ảnh/HTML không thuộc bài gốc..." className="min-h-20 rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-amber-300" /></label>
+            <label className="grid gap-1 text-xs font-bold text-amber-900"><span className="uppercase tracking-wide">Ảnh chính của bài mới</span><input key={savedRecordReplacementInputKey} type="file" accept="image/jpeg,image/png,image/webp,image/avif,.jpg,.jpeg,.png,.webp,.avif" onChange={(event) => setSavedRecordReplacementImage(event.target.files?.[0] ?? null)} className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700" /><span className="font-semibold normal-case text-amber-700">{savedRecordReplacementImage ? `${savedRecordReplacementImage.name} · ${Math.max(1, Math.round(savedRecordReplacementImage.size / 1024))} KB` : "Bắt buộc khi đổi URL; AVIF sẽ được chuyển sang JPG."}</span></label>
+          </div> : null}
           <div className="mt-4 grid gap-4">
             <section className="rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-100">
               <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-black text-slate-950">{"Bài báo"}</h4><Badge className="bg-white text-slate-700">{selectedSavedRecord.raw.page_status || "VALID"}</Badge></div>
@@ -2518,11 +2586,11 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
                 <EditableSavedRawField label="lead_raw" value={savedRecordDraft.lead_raw} onChange={(value) => updateSavedRecordDraft("lead_raw", value)} wide />
                 <EditableSavedRawField label="body_excerpt_raw" value={savedRecordDraft.body_excerpt_raw} onChange={(value) => updateSavedRecordDraft("body_excerpt_raw", value)} textarea wide />
                 <EditableSavedRawField label="category_raw" value={savedRecordDraft.category_raw} onChange={(value) => updateSavedRecordDraft("category_raw", value)} />
-                <EditableSavedRawField label="project_category" value={savedRecordDraft.project_category} onChange={(value) => updateSavedRecordDraft("project_category", value)} />
+                <ReadonlyRawField label="project_category (giữ nguyên)" value={selectedSavedRecord.raw.project_category} />
                 <EditableSavedRawField label="publish_datetime_raw" value={savedRecordDraft.publish_datetime_raw} onChange={(value) => updateSavedRecordDraft("publish_datetime_raw", value)} />
                 <EditableSavedRawField label="publish_datetime_iso" value={savedRecordDraft.publish_datetime_iso} onChange={(value) => updateSavedRecordDraft("publish_datetime_iso", value)} />
                 <EditableSavedRawField label="page_status" value={savedRecordDraft.page_status} onChange={(value) => updateSavedRecordDraft("page_status", value)} />
-                <EditableSavedRawField label="article_url" value={savedRecordDraft.article_url} onChange={(value) => updateSavedRecordDraft("article_url", value)} wide />
+                <EditableSavedRawField label="article_url" value={savedRecordDraft.article_url} onChange={updateSavedRecordArticleUrl} wide />
                 <EditableSavedRawField label="canonical_url" value={savedRecordDraft.canonical_url} onChange={(value) => updateSavedRecordDraft("canonical_url", value)} wide />
                 <EditableSavedRawField label="collection_note" value={savedRecordDraft.collection_note} onChange={(value) => updateSavedRecordDraft("collection_note", value)} textarea wide />
               </div> : <div className="mt-3 grid gap-3 md:grid-cols-2">

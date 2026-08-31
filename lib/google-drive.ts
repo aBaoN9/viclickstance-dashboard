@@ -45,6 +45,13 @@ type CollectionDriveSnapshotInput = {
   htmlContent?: Buffer | null;
 };
 
+type CollectionRawDriveSyncInput = CollectionDriveSnapshotInput & {
+  previousImageFileName?: string | null;
+  backup: Record<string, unknown>;
+  changedBy: string;
+  changeReason: string;
+};
+
 type DriveToken = {
   accessToken: string;
   expiresAt: number;
@@ -200,6 +207,28 @@ async function driveTextFetch(url: string, init: RequestInit = {}) {
   return text;
 }
 
+async function driveBufferFetch(url: string, init: RequestInit = {}) {
+  const accessToken = await getAccessToken();
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(init.headers ?? {})
+    }
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    try {
+      const payload = text ? JSON.parse(text) as { error?: { message?: string } } : {};
+      throw new Error(payload.error?.message ?? `Google Drive request failed with ${response.status}.`);
+    } catch (error) {
+      if (error instanceof Error && error.message !== "Unexpected end of JSON input") throw error;
+      throw new Error(`Google Drive request failed with ${response.status}.`);
+    }
+  }
+  return Buffer.from(await response.arrayBuffer());
+}
+
 async function findChild(parentId: string, name: string, mimeType?: string) {
   const filters = [`name = '${escapeDriveQuery(name)}'`, `'${parentId}' in parents`, "trashed = false"];
   if (mimeType) filters.push(`mimeType = '${mimeType}'`);
@@ -343,6 +372,37 @@ async function updateDriveFileContent(fileId: string, content: string, mimeType 
     method: "PATCH",
     headers: { "Content-Type": mimeType },
     body: content
+  });
+}
+
+async function updateDriveFileBuffer(fileId: string, content: Buffer, mimeType: string) {
+  const body = content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength) as ArrayBuffer;
+  return driveFetch<DriveFile>(`${DRIVE_UPLOAD_BASE}/files/${fileId}?uploadType=media&fields=id,name,mimeType,webViewLink&supportsAllDrives=true`, {
+    method: "PATCH",
+    headers: { "Content-Type": mimeType },
+    body
+  });
+}
+
+async function copyDriveFile(fileId: string, parentId: string, name: string) {
+  return driveFetch<DriveFile>(`${DRIVE_API_BASE}/files/${fileId}/copy?fields=id,name,mimeType,webViewLink&supportsAllDrives=true`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, parents: [parentId] })
+  });
+}
+
+async function moveDriveFile(fileId: string, fromParentId: string, toParentId: string, name: string) {
+  const params = new URLSearchParams({
+    addParents: toParentId,
+    removeParents: fromParentId,
+    fields: "id,name,mimeType,webViewLink",
+    supportsAllDrives: "true"
+  });
+  return driveFetch<DriveFile>(`${DRIVE_API_BASE}/files/${fileId}?${params.toString()}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name })
   });
 }
 
@@ -513,6 +573,92 @@ export async function uploadCollectionRawToDrive(input: CollectionDriveSnapshotI
   files.push(await appendCsvFile(masterFolder.id, "crawl_log_master.csv", input.rows.crawlLog));
 
   return { basePath, metadataFolder, htmlFolder, imagesFolder, logsFolder, masterFolder, files };
+}
+
+export async function syncCollectionRawToDrive(input: CollectionRawDriveSyncInput) {
+  const { basePath, metadataFolder, htmlFolder, imagesFolder, logsFolder, masterFolder } = await ensureCollectionRawDriveStructure(input);
+  const timestamp = new Date().toISOString().replaceAll("-", "").replaceAll(":", "").replaceAll(".", "").replaceAll("T", "").replaceAll("Z", "").slice(0, 17);
+  const dateKey = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+  const backupPath = `00_Project_Management/Migration_Backups/raw_replacements/${dateKey}/${input.rawId}/${timestamp}`;
+  const backupFolder = await ensureDriveFolderPath(backupPath);
+  const previousImageFileName = input.previousImageFileName || input.imageFileName;
+  const previousHtml = await findChild(htmlFolder.id, input.htmlFileName);
+  const previousImage = await findChild(imagesFolder.id, previousImageFileName);
+
+  await createDriveFile(backupFolder.id, "backup_before.json", JSON.stringify({
+    raw_id: input.rawId,
+    backed_up_at: new Date().toISOString(),
+    changed_by: input.changedBy,
+    change_reason: input.changeReason,
+    source_path: basePath,
+    previous_html_file_id: previousHtml?.id ?? null,
+    previous_image_file_id: previousImage?.id ?? null,
+    data: input.backup
+  }, null, 2), "application/json");
+  if (previousHtml) await copyDriveFile(previousHtml.id, backupFolder.id, input.htmlFileName);
+  if (previousImage) await copyDriveFile(previousImage.id, backupFolder.id, previousImageFileName);
+
+  const csvTargets = [
+    { parentId: metadataFolder.id, name: `articles_raw_${input.sourceId}_${input.month}.csv`, row: input.rows.articlesRaw },
+    { parentId: metadataFolder.id, name: `image_manifest_${input.sourceId}_${input.month}.csv`, row: input.rows.imageManifest },
+    { parentId: logsFolder.id, name: `crawl_log_${input.sourceId}_${input.month}.csv`, row: input.rows.crawlLog },
+    { parentId: masterFolder.id, name: "articles_raw_master.csv", row: input.rows.articlesRaw },
+    { parentId: masterFolder.id, name: "image_manifest_master.csv", row: input.rows.imageManifest },
+    { parentId: masterFolder.id, name: "crawl_log_master.csv", row: input.rows.crawlLog }
+  ];
+  const snapshots: Array<{ file: DriveFile | null; parentId: string; name: string; mimeType: string; content: Buffer }> = [];
+  const touched: Array<{ fileId: string; parentId: string; name: string; existed: boolean }> = [];
+  let previousImageMoved = false;
+
+  try {
+    for (const target of csvTargets) {
+      const file = await findChild(target.parentId, target.name);
+      const currentCsv = file ? await downloadDriveText(file.id) : "";
+      snapshots.push({ file, parentId: target.parentId, name: target.name, mimeType: "text/csv", content: Buffer.from(currentCsv, "utf8") });
+      const nextCsv = currentCsv.trim() ? upsertCsvRecord(currentCsv, target.row) : recordToCsv(target.row);
+      const updated = file
+        ? await updateDriveFileContent(file.id, nextCsv, "text/csv")
+        : await createDriveFile(target.parentId, target.name, nextCsv, "text/csv");
+      touched.push({ fileId: updated.id, parentId: target.parentId, name: target.name, existed: Boolean(file) });
+    }
+
+    if (input.htmlContent?.length) {
+      const file = await findChild(htmlFolder.id, input.htmlFileName);
+      const content = file ? await driveBufferFetch(`${DRIVE_API_BASE}/files/${file.id}?alt=media&supportsAllDrives=true`) : Buffer.alloc(0);
+      snapshots.push({ file, parentId: htmlFolder.id, name: input.htmlFileName, mimeType: "application/gzip", content });
+      const updated = file
+        ? await updateDriveFileBuffer(file.id, input.htmlContent, "application/gzip")
+        : await createDriveFile(htmlFolder.id, input.htmlFileName, input.htmlContent, "application/gzip");
+      touched.push({ fileId: updated.id, parentId: htmlFolder.id, name: input.htmlFileName, existed: Boolean(file) });
+    }
+
+    if (input.imageUpload?.base64) {
+      const file = await findChild(imagesFolder.id, input.imageFileName);
+      const content = file ? await driveBufferFetch(`${DRIVE_API_BASE}/files/${file.id}?alt=media&supportsAllDrives=true`) : Buffer.alloc(0);
+      snapshots.push({ file, parentId: imagesFolder.id, name: input.imageFileName, mimeType: input.imageUpload.mimeType || "application/octet-stream", content });
+      const imageBuffer = Buffer.from(input.imageUpload.base64, "base64");
+      const updated = file
+        ? await updateDriveFileBuffer(file.id, imageBuffer, input.imageUpload.mimeType || "application/octet-stream")
+        : await createDriveFile(imagesFolder.id, input.imageFileName, imageBuffer, input.imageUpload.mimeType || "application/octet-stream");
+      touched.push({ fileId: updated.id, parentId: imagesFolder.id, name: input.imageFileName, existed: Boolean(file) });
+      if (previousImage && previousImageFileName !== input.imageFileName) {
+        await moveDriveFile(previousImage.id, imagesFolder.id, backupFolder.id, `archived_${previousImageFileName}`);
+        previousImageMoved = true;
+      }
+    }
+  } catch (error) {
+    for (const snapshot of snapshots.reverse()) {
+      try {
+        const touchedFile = touched.find((item) => item.parentId === snapshot.parentId && item.name === snapshot.name);
+        if (snapshot.file) await updateDriveFileBuffer(snapshot.file.id, snapshot.content, snapshot.mimeType);
+        else if (touchedFile && !touchedFile.existed) await moveDriveFile(touchedFile.fileId, snapshot.parentId, backupFolder.id, `rollback_${snapshot.name}`);
+      } catch {}
+    }
+    if (previousImageMoved && previousImage) await moveDriveFile(previousImage.id, backupFolder.id, imagesFolder.id, previousImageFileName).catch(() => undefined);
+    throw error;
+  }
+
+  return { basePath, backupPath, backupFolder };
 }
 
 export function isGoogleDriveConfigured() {
