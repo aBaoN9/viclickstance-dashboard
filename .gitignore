@@ -16,6 +16,7 @@ _responsive_next.js
 _reset_backups/
 .tmp_doc_extract/
 reports/
+_migration_audit/
 
 *.png
 *.jpg
