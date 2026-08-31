@@ -817,6 +817,30 @@ type FinalDatasetDriveInput = {
   generatedBy: string;
 };
 
+type QualityControlDriveInput = {
+  sampleRows: Record<string, unknown>[];
+  annotatorRows: Record<string, unknown>[];
+  distributionRows: Record<string, unknown>[];
+  issueRows: Record<string, unknown>[];
+  checklistRows: Record<string, unknown>[];
+};
+
+export async function uploadQualityControlReportsToDrive(input: QualityControlDriveInput) {
+  const agreementFolder = await ensureDriveFolderPath("05_Quality_Control/Agreement_Reports");
+  const annotatorFolder = await ensureDriveFolderPath("05_Quality_Control/Annotator_Reports");
+  const distributionFolder = await ensureDriveFolderPath("05_Quality_Control/Label_Distribution");
+  const auditFolder = await ensureDriveFolderPath("05_Quality_Control/Data_Audit");
+  const rootFolder = await ensureDriveFolderPath("05_Quality_Control");
+  const files = await Promise.all([
+    createOrUpdateTextFile(agreementFolder.id, "qc_sample_status.csv", recordsToCsv(input.sampleRows)),
+    createOrUpdateTextFile(annotatorFolder.id, "annotator_report.csv", recordsToCsv(input.annotatorRows)),
+    createOrUpdateTextFile(distributionFolder.id, "label_distribution.csv", recordsToCsv(input.distributionRows)),
+    createOrUpdateTextFile(auditFolder.id, "qc_validation_issues.csv", recordsToCsv(input.issueRows)),
+    createOrUpdateTextFile(rootFolder.id, "Final_QC_Checklist.csv", recordsToCsv(input.checklistRows))
+  ]);
+  return { basePath: "05_Quality_Control", files };
+}
+
 export async function uploadFinalDatasetToDrive(input: FinalDatasetDriveInput) {
   const finalFolder = await ensureDriveFolderPath("06_Final_Dataset");
   const imageFolder = await ensureDriveFolderPath("06_Final_Dataset/Images");

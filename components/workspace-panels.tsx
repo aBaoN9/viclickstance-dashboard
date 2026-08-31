@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { DashboardContent } from "@/components/dashboard-content";
+import { QualityControlWorkspace } from "@/components/quality-control-workspace";
 import { ACTIVE_COLLECTION_SOURCES, APP_ROLES, APP_STATUSES, DATASET_SCHEMA, LEAD_SCOPES, OFFICIAL_CATEGORIES, OFFICIAL_SOURCES, PROCESSING_VERSIONS, REJECTION_REASONS, SOURCE_OF_TRUTH, STORAGE_PATHS, STRATEGY_LABELS, WORKFLOW } from "@/lib/viclickstance-schema";
 import { type AuthProfile } from "@/lib/auth-roles";
 import { annotationMembers, collectionMembers, processingMembers, projectMembers, type ProjectMember } from "@/lib/project-personnel";
@@ -5821,7 +5822,7 @@ export function WorkspacePanel({ activeSection, accessToken, profile, activeMemb
   if (activeSection === "collection") return <CollectionPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
   if (activeSection === "processing") return <ProcessingPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
   if (activeSection === "annotation") return <AnnotationPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
-  if (activeSection === "quality-control") return <QualityPanel accessToken={accessToken} profile={profile} />;
+  if (activeSection === "quality-control") return <><PanelHero section="quality-control" /><QualityControlWorkspace accessToken={accessToken} profile={profile} /></>;
   if (activeSection === "final-dataset") return <FinalDatasetPanel accessToken={accessToken} profile={profile} />;
   return <DashboardContent accessToken={accessToken} />;
 }

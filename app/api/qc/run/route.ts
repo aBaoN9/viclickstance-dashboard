@@ -1,117 +1,65 @@
-﻿import { requireApiProfile } from "@/lib/api-auth";
+import { after } from "next/server";
+import { requireApiProfile } from "@/lib/api-auth";
+import { loadQcWorkspaceData } from "@/lib/qc-data";
+import { syncQualityControlReports } from "@/lib/qc-drive-sync";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-
-const strategyKeys = ["HED", "BST", "ATT", "SLF", "FSD", "CGB", "EI"] as const;
-
-type Submission = {
-  sample_id: string;
-  clickbait_label: number;
-  hed: number;
-  bst: number;
-  att: number;
-  slf: number;
-  fsd: number;
-  cgb: number;
-  ei: number;
-  confidence: number;
-  needs_review: number;
-};
-
-function sampleHash(sampleId: string) {
-  let hash = 2166136261;
-  for (const char of sampleId) {
-    hash ^= char.charCodeAt(0);
-    hash = Math.imul(hash, 16777619);
-  }
-  return Math.abs(hash);
-}
-
-function requiredAnnotators(sampleId: string) {
-  return sampleHash(sampleId) % 5 === 0 ? 3 : 2;
-}
-
-function groupBySample<T extends { sample_id: string }>(rows: T[]) {
-  return rows.reduce((map, row) => {
-    const current = map.get(row.sample_id) ?? [];
-    current.push(row);
-    map.set(row.sample_id, current);
-    return map;
-  }, new Map<string, T[]>());
-}
-
-function conflictType(submissions: Submission[]) {
-  const conflicts: string[] = [];
-  if (new Set(submissions.map((item) => item.clickbait_label)).size > 1) conflicts.push("CLICKBAIT_LABEL");
-  for (const key of strategyKeys) if (new Set(submissions.map((item) => Number(item[key.toLowerCase() as keyof Submission]))).size > 1) conflicts.push(key);
-  if (submissions.some((item) => item.needs_review === 1 || item.confidence === 1)) conflicts.push("ANNOTATOR_REVIEW_FLAG");
-  return conflicts.join("+");
-}
-
-async function writeQcReview(sampleId: string, reviewerId: string, status: "PASS" | "REVIEW" | "REJECT", issueType: string | null, issueNote: string | null, latestBySample: Map<string, any>) {
-  const existing = latestBySample.get(sampleId);
-  const payload = { sample_id: sampleId, reviewer_id: reviewerId, qc_status: status, issue_type: issueType, issue_note: issueNote, reviewed_at: new Date().toISOString() };
-  if (existing?.id) {
-    const { error } = await supabaseAdmin!.from("qc_reviews").update(payload).eq("id", existing.id);
-    if (error) throw new Error(error.message);
-    return;
-  }
-  const { error } = await supabaseAdmin!.from("qc_reviews").insert(payload);
-  if (error) throw new Error(error.message);
-}
 
 export async function POST(request: Request) {
   const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER"]);
   if ("response" in auth) return auth.response;
-
   try {
-    const [samplesResult, submissionsResult, qcResult, conflictsResult] = await Promise.all([
-      supabaseAdmin!.from("processed_samples").select("sample_id").eq("overall_status", "VALID"),
-      supabaseAdmin!.from("annotation_submissions").select("sample_id, clickbait_label, hed, bst, att, slf, fsd, cgb, ei, confidence, needs_review"),
-      supabaseAdmin!.from("qc_reviews").select("id, sample_id, qc_status, reviewed_at").order("reviewed_at", { ascending: false }),
-      supabaseAdmin!.from("conflict_cases").select("id, sample_id, status")
-    ]);
-    for (const result of [samplesResult, submissionsResult, qcResult, conflictsResult]) if (result.error) throw new Error(result.error.message);
-
-    const submissionsBySample = groupBySample((submissionsResult.data ?? []) as Submission[]);
-    const latestQcBySample = new Map<string, any>();
-    for (const review of qcResult.data ?? []) if (!latestQcBySample.has(review.sample_id)) latestQcBySample.set(review.sample_id, review);
-    const openConflictBySample = new Map<string, any>();
-    for (const conflict of conflictsResult.data ?? []) if (conflict.status === "OPEN" && !openConflictBySample.has(conflict.sample_id)) openConflictBySample.set(conflict.sample_id, conflict);
-
+    const workspace = await loadQcWorkspaceData();
     let pass = 0;
     let review = 0;
     let skipped = 0;
     let opened = 0;
-
-    for (const sample of samplesResult.data ?? []) {
-      const sampleId = sample.sample_id as string;
-      const submissions = submissionsBySample.get(sampleId) ?? [];
-      if (submissions.length < requiredAnnotators(sampleId)) {
+    for (const sample of workspace.rows) {
+      if (!sample.hasEnoughSubmissions || sample.state === "WAITING_REANNOTATION") {
         skipped += 1;
         continue;
       }
-      const type = conflictType(submissions);
-      if (type) {
-        await writeQcReview(sampleId, auth.profile.id, "REVIEW", type, "Annotation labels or review flags need adjudication.", latestQcBySample);
-        if (!openConflictBySample.has(sampleId)) {
-          const { error } = await supabaseAdmin!.from("conflict_cases").insert({ sample_id: sampleId, conflict_type: type, status: "OPEN", case_note: "Created by QC run." });
-          if (error) throw new Error(error.message);
+      if (sample.qcStatus === "REJECT") {
+        skipped += 1;
+        continue;
+      }
+      const issueCodes = [...sample.disagreements, ...sample.validationIssues.map((item) => item.code)];
+      const requiresReview = issueCodes.length > 0;
+      const nextStatus = requiresReview ? "REVIEW" : "PASS";
+      const issueType = requiresReview ? [...new Set(issueCodes)].join("+") : null;
+      const issueNote = requiresReview
+        ? "Hệ thống phát hiện bất đồng, evidence không hợp lệ hoặc cờ review; PM phải phân xử theo Guide 03 §24–25."
+        : "Đủ annotator độc lập, nhãn và evidence đồng thuận; kiểm tra tự động đạt Guide 03 §25.";
+      if (sample.qcStatus !== nextStatus || sample.issueType !== issueType) {
+        const { error: reviewError } = await supabaseAdmin!.from("qc_reviews").insert({
+          sample_id: sample.sampleId,
+          reviewer_id: auth.profile.id,
+          qc_status: nextStatus,
+          issue_type: issueType,
+          issue_note: issueNote,
+          reviewed_at: new Date().toISOString()
+        });
+        if (reviewError) throw new Error(reviewError.message);
+      }
+      if (requiresReview) {
+        if (sample.conflictStatus !== "OPEN") {
+          const { error: conflictError } = await supabaseAdmin!.from("conflict_cases").insert({
+            sample_id: sample.sampleId,
+            conflict_type: issueType || "MANUAL_REVIEW",
+            status: "OPEN",
+            case_note: "Mở tự động từ QC nhãn; không được chốt chỉ bằng majority vote."
+          });
+          if (conflictError) throw new Error(conflictError.message);
           opened += 1;
         }
         review += 1;
       } else {
-        await writeQcReview(sampleId, auth.profile.id, "PASS", null, "Annotation agreement passed QC.", latestQcBySample);
-        await supabaseAdmin!.from("annotation_assignments").update({ status: "REVIEWED" }).eq("sample_id", sampleId).eq("status", "SUBMITTED");
+        await supabaseAdmin!.from("annotation_assignments").update({ status: "REVIEWED" }).eq("sample_id", sample.sampleId).eq("status", "SUBMITTED");
         pass += 1;
       }
     }
-
-    return Response.json({ success: true, pass, review, skipped, opened, message: "QC run completed." });
+    after(async () => { try { await syncQualityControlReports(); } catch (error) { console.error("QC Drive sync failed:", error); } });
+    return Response.json({ success: true, pass, review, skipped, opened, message: "Đã chạy QC theo Guide 03 §24–25; báo cáo Drive được đồng bộ nền." });
   } catch (error) {
-    return Response.json({ success: false, message: error instanceof Error ? error.message : "Cannot run QC." }, { status: 500 });
+    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không chạy được QC." }, { status: 500 });
   }
 }
-
-
-
-
