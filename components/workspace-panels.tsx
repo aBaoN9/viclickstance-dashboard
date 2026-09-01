@@ -5523,12 +5523,19 @@ function PersonnelPanel({ accessToken }: { accessToken?: string }) {
       ]);
       const personnelPayload = await personnelResponse.json().catch(() => ({}));
       const batchPayload = await batchResponse.json().catch(() => ({}));
-      if (!personnelResponse.ok || !personnelPayload?.success) throw new Error(personnelPayload?.message || "Không tải được nhân sự.");
-      if (!batchResponse.ok || !batchPayload?.success) throw new Error(batchPayload?.message || "Không tải được lịch sử batch.");
-      setMembers(Array.isArray(personnelPayload.members) ? personnelPayload.members.filter((member: PersonnelApiMember) => member.team !== "Management") : []);
-      setSummary(personnelPayload.summary ?? { total: 0, active: 0, assigned: 0, completed: 0, teams: {} });
-      setBatches(Array.isArray(batchPayload.batches) ? batchPayload.batches : []);
-      setPersonnelMessage("Dữ liệu đã được tải từ Supabase.");
+      const loadErrors: string[] = [];
+      if (personnelResponse.ok && personnelPayload?.success) {
+        setMembers(Array.isArray(personnelPayload.members) ? personnelPayload.members.filter((member: PersonnelApiMember) => member.team !== "Management") : []);
+        setSummary(personnelPayload.summary ?? { total: 0, active: 0, assigned: 0, completed: 0, teams: {} });
+      } else {
+        loadErrors.push(personnelPayload?.message || "Không tải được nhân sự.");
+      }
+      if (batchResponse.ok && batchPayload?.success) {
+        setBatches(Array.isArray(batchPayload.batches) ? batchPayload.batches : []);
+      } else {
+        loadErrors.push(batchPayload?.message || "Không tải được lịch sử batch.");
+      }
+      setPersonnelMessage(loadErrors.length ? loadErrors.join(" ") : "Dữ liệu đã được tải từ Supabase.");
     } catch (error) {
       setPersonnelMessage(error instanceof Error ? error.message : "Không tải được dữ liệu.");
     } finally {

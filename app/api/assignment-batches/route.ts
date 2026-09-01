@@ -11,6 +11,8 @@ type MemberChoice = {
   profileId: string | null;
 };
 
+const POSTGREST_FILTER_CHUNK_SIZE = 50;
+
 const createBatchSchema = z.object({
   totalTarget: z.number().int().min(1).max(15000),
   sourceIds: z.array(z.string().regex(OFFICIAL_SOURCE_ID_PATTERN)).min(1).max(10),
@@ -26,6 +28,14 @@ const createBatchSchema = z.object({
 
 function uniqueValues(values: string[]) {
   return Array.from(new Set(values.map((value) => value.trim().toUpperCase()).filter(Boolean)));
+}
+
+function chunkValues<T>(values: T[], size = POSTGREST_FILTER_CHUNK_SIZE) {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push(values.slice(index, index + size));
+  }
+  return chunks;
 }
 
 function buildMonthRange(startMonth: string, endMonth: string) {
@@ -345,36 +355,49 @@ export async function GET(request: Request) {
     .order("crawl_batch_id") : { data: [], error: null };
   if (collectionError) return Response.json({ success: false, message: collectionError.message }, { status: 500 });
 
-  const crawlBatchIds = (collectionBatches ?? []).map((batch: any) => batch.crawl_batch_id).filter(Boolean);
-  const { data: rawArticles, error: rawError } = crawlBatchIds.length ? await supabaseAdmin!
+  const crawlBatchIds = Array.from(new Set((collectionBatches ?? []).map((batch: any) => batch.crawl_batch_id).filter(Boolean)));
+  const rawArticles: any[] = [];
+  const rawArticleResults = await Promise.all(chunkValues(crawlBatchIds).map((crawlBatchIdChunk) => supabaseAdmin!
     .from("raw_articles")
     .select("raw_id, crawl_batch_id, collector_id, headline_raw, article_url, page_status, collection_note, created_at")
-    .in("crawl_batch_id", crawlBatchIds)
-    .order("created_at", { ascending: false }) : { data: [], error: null };
-  if (rawError) return Response.json({ success: false, message: rawError.message }, { status: 500 });
+    .in("crawl_batch_id", crawlBatchIdChunk)
+    .order("created_at", { ascending: false })));
+  for (const { data, error: rawError } of rawArticleResults) {
+    if (rawError) return Response.json({ success: false, message: rawError.message }, { status: 500 });
+    rawArticles.push(...(data ?? []));
+  }
+  rawArticles.sort((left, right) => String(right.created_at ?? "").localeCompare(String(left.created_at ?? "")));
 
   const rawByCollectionBatch = new Map<string, any[]>();
-  for (const raw of rawArticles ?? []) {
+  for (const raw of rawArticles) {
     const rows = rawByCollectionBatch.get(raw.crawl_batch_id) ?? [];
     rows.push(raw);
     rawByCollectionBatch.set(raw.crawl_batch_id, rows);
   }
 
-  const { data: processingRuns, error: processingRunError } = crawlBatchIds.length ? await supabaseAdmin!
+  const processingRuns: any[] = [];
+  const processingRunResults = await Promise.all(chunkValues(crawlBatchIds).map((crawlBatchIdChunk) => supabaseAdmin!
     .from("processing_runs")
     .select("id, run_code, collection_batch_id, assigned_processor_code, status, input_count, started_at, completed_at")
-    .in("collection_batch_id", crawlBatchIds) : { data: [], error: null };
-  if (processingRunError) return Response.json({ success: false, message: processingRunError.message }, { status: 500 });
+    .in("collection_batch_id", crawlBatchIdChunk)));
+  for (const { data, error: processingRunError } of processingRunResults) {
+    if (processingRunError) return Response.json({ success: false, message: processingRunError.message }, { status: 500 });
+    processingRuns.push(...(data ?? []));
+  }
 
-  const processingRunIds = (processingRuns ?? []).map((run: any) => run.id).filter(Boolean);
-  const { data: processedSamples, error: processedError } = processingRunIds.length ? await supabaseAdmin!
+  const processingRunIds = Array.from(new Set(processingRuns.map((run: any) => run.id).filter(Boolean)));
+  const processedSamples: any[] = [];
+  const processedSampleResults = await Promise.all(chunkValues(processingRunIds).map((processingRunIdChunk) => supabaseAdmin!
     .from("processed_samples")
     .select("sample_id, processing_run_id, overall_status, created_at")
-    .in("processing_run_id", processingRunIds) : { data: [], error: null };
-  if (processedError) return Response.json({ success: false, message: processedError.message }, { status: 500 });
+    .in("processing_run_id", processingRunIdChunk)));
+  for (const { data, error: processedError } of processedSampleResults) {
+    if (processedError) return Response.json({ success: false, message: processedError.message }, { status: 500 });
+    processedSamples.push(...(data ?? []));
+  }
 
   const processedByRun = new Map<string, any[]>();
-  for (const sample of processedSamples ?? []) {
+  for (const sample of processedSamples) {
     const rows = processedByRun.get(sample.processing_run_id) ?? [];
     rows.push(sample);
     processedByRun.set(sample.processing_run_id, rows);
@@ -387,7 +410,7 @@ export async function GET(request: Request) {
       (assignments ?? []).filter((assignment) => assignment.project_batch_id === batch.id),
       (collectionBatches ?? []).filter((collectionBatch: any) => collectionBatch.project_batch_id === batch.id),
       rawByCollectionBatch,
-      processingRuns ?? [],
+      processingRuns,
       processedByRun
     ))
   });
