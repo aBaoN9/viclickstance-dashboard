@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { after } from "next/server";
 import { requireApiProfile } from "@/lib/api-auth";
 import { ensureAssignmentDriveManifest, ensureCollectionRawDriveStructure, findDriveFileByPath, isGoogleDriveConfigured, trashDriveFile, uploadDeletedBatchBackupToDrive } from "@/lib/google-drive";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -565,43 +566,44 @@ export async function POST(request: Request) {
   if (assignmentInsert.error) return Response.json({ success: false, message: assignmentInsert.error.message }, { status: 500 });
   if (collectionInsert.error) return Response.json({ success: false, message: collectionInsert.error.message }, { status: 500 });
 
+  const responseAssignments = assignmentInsert.data ?? [];
   let driveMessage = "";
-  let responseAssignments = assignmentInsert.data ?? [];
   if (isGoogleDriveConfigured() && responseAssignments.length) {
-    try {
-      const rawStructures = new Map<string, { sourceId: string; month: string; sourceName?: string }>();
-      for (const collectionBatch of collectionRows) {
-        const key = `${collectionBatch.source_id}:${collectionBatch.batch_month}`;
-        if (!rawStructures.has(key)) {
-          rawStructures.set(key, {
-            sourceId: collectionBatch.source_id,
-            month: collectionBatch.batch_month,
-            sourceName: officialSourceById(collectionBatch.source_id)?.name
-          });
+    const assignmentsForDrive = [...responseAssignments];
+    const collectionRowsForDrive = [...collectionRows];
+    after(async () => {
+      try {
+        const rawStructures = new Map<string, { sourceId: string; month: string; sourceName?: string }>();
+        for (const collectionBatch of collectionRowsForDrive) {
+          const key = `${collectionBatch.source_id}:${collectionBatch.batch_month}`;
+          if (!rawStructures.has(key)) {
+            rawStructures.set(key, {
+              sourceId: collectionBatch.source_id,
+              month: collectionBatch.batch_month,
+              sourceName: officialSourceById(collectionBatch.source_id)?.name
+            });
+          }
         }
-      }
-      for (const structure of rawStructures.values()) {
-        await ensureCollectionRawDriveStructure(structure);
-      }
+        for (const structureChunk of chunkValues(Array.from(rawStructures.values()), 3)) {
+          await Promise.all(structureChunk.map((structure) => ensureCollectionRawDriveStructure(structure)));
+        }
 
-      const updatedAssignments = [];
-      for (const assignment of responseAssignments) {
-        const drive = await ensureAssignmentDriveManifest(assignment as any);
-        const fileManifest = { ...(assignment.file_manifest ?? {}), drive };
-        const { data, error } = await supabaseAdmin!
-          .from("batch_stage_assignments")
-          .update({ file_manifest: fileManifest })
-          .eq("id", assignment.id)
-          .select("id, project_batch_id, stage, member_code, range_start, range_end, target_count, status, due_date, folder_path, file_manifest")
-          .single();
-        if (error) throw new Error(error.message);
-        updatedAssignments.push(data);
+        for (const assignmentChunk of chunkValues(assignmentsForDrive, 3)) {
+          await Promise.all(assignmentChunk.map(async (assignment) => {
+            const drive = await ensureAssignmentDriveManifest(assignment as any);
+            const fileManifest = { ...(assignment.file_manifest ?? {}), drive };
+            const { error } = await supabaseAdmin!
+              .from("batch_stage_assignments")
+              .update({ file_manifest: fileManifest })
+              .eq("id", assignment.id);
+            if (error) throw new Error(error.message);
+          }));
+        }
+      } catch (error) {
+        console.error("Assignment batch Drive sync failed", { projectBatchCode, error });
       }
-      responseAssignments = updatedAssignments;
-      driveMessage = " Folder Drive \u0111\u00e3 s\u1eb5n s\u00e0ng.";
-    } catch (error) {
-      driveMessage = ` Ch\u01b0a t\u1ea1o \u0111\u01b0\u1ee3c folder Drive: ${error instanceof Error ? error.message : "unknown error"}`;
-    }
+    });
+    driveMessage = " Batch đã lưu; Drive đang đồng bộ trong nền.";
   }
 
   return Response.json({
