@@ -4136,8 +4136,6 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
 
   const selectedAssignment = annotationAssignments.find((assignment) => assignment.id === selectedAnnotationId) ?? annotationAssignments.find((assignment) => assignment.status !== "SUBMITTED" && assignment.status !== "REVIEWED") ?? annotationAssignments[0] ?? null;
   const selectedDraft = selectedAssignment ? annotationDrafts[selectedAssignment.id] : null;
-  const openAssignments = annotationAssignments.filter((assignment) => assignment.status !== "SUBMITTED" && assignment.status !== "REVIEWED");
-  const submittedAssignments = annotationAssignments.filter((assignment) => assignment.status === "SUBMITTED" || assignment.status === "REVIEWED");
   const reviewAssignments = annotationAssignments.filter((assignment) => {
     const draft = annotationDrafts[assignment.id];
     return draft?.needsReview === 1 || draft?.confidence === 1;
@@ -4389,16 +4387,17 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
               <CardTitle>{annotationTabs.find((tab) => tab.id === annotationTab)?.label ?? "Gán nhãn"}</CardTitle>
               <p className="mt-2 text-sm leading-6 text-slate-500">Mỗi mẫu được gán độc lập bởi ít nhất 2 annotator; khoảng 20% mẫu cần 3 annotator.</p>
             </div>
-            <Badge className="bg-violet-50 text-violet-700">{isAnnotationLoading ? "Đang tải" : openAssignments.length + " mẫu đang làm"}</Badge>
+            <Badge className="bg-violet-50 text-violet-700">{isAnnotationLoading ? "Đang tải" : annotationStats.inProgress + " mẫu đang làm"}</Badge>
           </CardHeader>
           <CardContent className="grid gap-4">
             {annotationTab === "batches" ? (
               <div className="grid gap-4">
                 <div className="grid gap-3 md:grid-cols-3">
-                  <StatTile label="Đã nhận" value={annotationAssignments.length} />
-                  <StatTile label="Đang làm" value={openAssignments.length} />
-                  <StatTile label="Đã nộp" value={submittedAssignments.length} />
+                  <StatTile label="Đã nhận" value={annotationStats.assignments} />
+                  <StatTile label="Đang làm" value={annotationStats.inProgress} />
+                  <StatTile label="Đã nộp" value={annotationStats.submitted} />
                 </div>
+                {annotationAssignments.length ? <p className="rounded-2xl bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-500">Danh sách bên dưới hiển thị {annotationAssignments.length.toLocaleString("vi-VN")} mẫu gần nhất trên tổng {annotationStats.assignments.toLocaleString("vi-VN")} mẫu đã nhận.</p> : null}
                 <div className="grid gap-2">
                   {annotationAssignments.length ? annotationAssignments.map((assignment, index) => <AssignmentCard key={assignment.id} assignment={assignment} index={index} />) : <EmptyAnnotationState title="Chưa có mẫu" note="Bấm lấy mẫu random để nhận headline từ annotation-ready pool." />}
                 </div>
