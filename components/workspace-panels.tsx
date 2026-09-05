@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, Database, ExternalLink, FileCheck2, FileText, Fingerprint, GitCompareArrows, Globe2, Images, LockKeyhole, PackageCheck, PenTool, RefreshCw, ShieldCheck, Sparkles, UploadCloud } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -4095,6 +4095,38 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
     draft: Record<string, unknown> | null;
     submission: Record<string, unknown> | null;
   };
+  type ManagerSample = {
+    sampleId: string;
+    headline: string;
+    publishMonth: string | null;
+    projectBatchId: string | null;
+    projectBatchCode: string | null;
+    projectBatchTitle: string | null;
+    projectBatchMonthStart: string | null;
+    projectBatchMonthEnd: string | null;
+    requiredAnnotators: number;
+  };
+  type ManagerAssignment = {
+    id: string;
+    annotation_batch_id: string;
+    sample_id: string;
+    annotator_id: string | null;
+    status: string;
+    assigned_at: string;
+    due_at: string | null;
+    submitted_at: string | null;
+    assignment_note: string | null;
+    annotatorCode: string;
+    annotatorName: string | null;
+    confidence: number | null;
+    needsReview: boolean;
+  };
+  type ManagerOverview = {
+    generatedAt: string;
+    samples: ManagerSample[];
+    assignments: ManagerAssignment[];
+    projectBatches: Array<{ id: string; code: string | null; title: string | null; monthStart: string | null; monthEnd: string | null; status: string | null }>;
+  };
   type AnnotationStats = { readySamples: number; assignments: number; submitted: number; notStarted: number; inProgress: number; reviewQueue: number };
 
   const annotationMember = activeMember?.team === "Annotation" ? activeMember : annotationMembers.find((member) => profile?.full_name?.startsWith(member.code));
@@ -4128,6 +4160,11 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
   const [annotationAssignments, setAnnotationAssignments] = useState<AnnotationAssignment[]>([]);
   const [annotationStats, setAnnotationStats] = useState<AnnotationStats>({ readySamples: 0, assignments: 0, submitted: 0, notStarted: 0, inProgress: 0, reviewQueue: 0 });
   const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, AnnotationDraftState>>({});
+  const [managerOverview, setManagerOverview] = useState<ManagerOverview | null>(null);
+  const [managerBatchFilter, setManagerBatchFilter] = useState("ALL");
+  const [managerMonthFilter, setManagerMonthFilter] = useState("ALL");
+  const [managerStatusFilter, setManagerStatusFilter] = useState("ALL");
+  const [managerAnnotatorFilter, setManagerAnnotatorFilter] = useState("ALL");
   const [selectedAnnotationId, setSelectedAnnotationId] = useState("");
   const [annotationMessage, setAnnotationMessage] = useState("Đang tải việc gán nhãn...");
   const [isAnnotationLoading, setIsAnnotationLoading] = useState(false);
@@ -4140,28 +4177,122 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
     const draft = annotationDrafts[assignment.id];
     return draft?.needsReview === 1 || draft?.confidence === 1;
   });
-  const batchGroups = annotationAssignments.reduce<Record<string, AnnotationAssignment[]>>((groups, assignment) => {
-    groups[assignment.annotationBatchId] = [...(groups[assignment.annotationBatchId] ?? []), assignment];
+  const managerAssignmentsBySample = useMemo(() => {
+    const groups = new Map<string, ManagerAssignment[]>();
+    for (const assignment of managerOverview?.assignments ?? []) {
+      groups.set(assignment.sample_id, [...(groups.get(assignment.sample_id) ?? []), assignment]);
+    }
     return groups;
-  }, {});
-  const annotationSampleGroups = annotationAssignments.reduce<Record<string, AnnotationAssignment[]>>((groups, assignment) => {
-    groups[assignment.sampleId] = [...(groups[assignment.sampleId] ?? []), assignment];
-    return groups;
-  }, {});
-  const incompleteAnnotationSamples = Object.entries(annotationSampleGroups).filter(([, assignments]) => assignments.length < (assignments[0]?.requiredAnnotators ?? 2));
-  const tripleAnnotationSamples = Object.values(annotationSampleGroups).filter((assignments) => (assignments[0]?.requiredAnnotators ?? 2) === 3).length;
-  const annotatorWorkload = annotationMembers.map((member) => {
-    const assignments = annotationAssignments.filter((assignment) => assignment.annotatorCode === member.code);
-    return {
-      member,
-      total: assignments.length,
-      submitted: assignments.filter((assignment) => assignment.status === "SUBMITTED" || assignment.status === "REVIEWED").length,
-      review: assignments.filter((assignment) => {
-        const draft = annotationDrafts[assignment.id];
-        return draft?.needsReview === 1 || draft?.confidence === 1;
-      }).length
-    };
-  });
+  }, [managerOverview]);
+  const managerSampleRows = useMemo(() => {
+    const now = Date.now();
+    return (managerOverview?.samples ?? []).map((sample) => {
+      const assignments = managerAssignmentsBySample.get(sample.sampleId) ?? [];
+      const submittedAssignments = assignments.filter((assignment) => assignment.status === "SUBMITTED" || assignment.status === "REVIEWED");
+      const heldAssignments = assignments.filter((assignment) => {
+        if (assignment.status === "SUBMITTED" || assignment.status === "REVIEWED") return false;
+        const assignedAt = Date.parse(assignment.assigned_at);
+        return Number.isFinite(assignedAt) && now - assignedAt >= 24 * 60 * 60 * 1000;
+      });
+      const reviewAssignments = assignments.filter((assignment) => assignment.needsReview || assignment.confidence === 1);
+      const lastActivityAt = assignments.reduce<string | null>((latest, assignment) => {
+        const candidate = assignment.submitted_at || assignment.assigned_at;
+        if (!candidate) return latest;
+        return !latest || Date.parse(candidate) > Date.parse(latest) ? candidate : latest;
+      }, null);
+      const covered = submittedAssignments.length >= sample.requiredAnnotators;
+      const state = assignments.length === 0 ? "UNCLAIMED" : covered ? "COVERED" : "IN_PROGRESS";
+      return {
+        ...sample,
+        assignments,
+        assignmentCount: assignments.length,
+        submittedCount: submittedAssignments.length,
+        covered,
+        state,
+        heldCount: heldAssignments.length,
+        reviewCount: reviewAssignments.length,
+        needsAttention: heldAssignments.length > 0 || reviewAssignments.length > 0,
+        annotatorCodes: [...new Set(assignments.map((assignment) => assignment.annotatorCode).filter((code) => code !== "--"))],
+        lastActivityAt
+      };
+    });
+  }, [managerAssignmentsBySample, managerOverview]);
+  const managerBatchOptions = useMemo(() => {
+    const options = new Map<string, string>();
+    for (const sample of managerOverview?.samples ?? []) {
+      if (sample.projectBatchId) options.set(sample.projectBatchId, sample.projectBatchCode || sample.projectBatchTitle || sample.projectBatchId);
+    }
+    return [...options.entries()].sort((a, b) => a[1].localeCompare(b[1], "vi"));
+  }, [managerOverview]);
+  const managerMonthOptions = useMemo(() => [...new Set((managerOverview?.samples ?? []).map((sample) => sample.publishMonth).filter(Boolean) as string[])].sort(), [managerOverview]);
+  const filteredManagerSamples = useMemo(() => managerSampleRows.filter((sample) => {
+    if (managerBatchFilter !== "ALL" && sample.projectBatchId !== managerBatchFilter) return false;
+    if (managerMonthFilter !== "ALL" && sample.publishMonth !== managerMonthFilter) return false;
+    if (managerAnnotatorFilter !== "ALL") {
+      if (managerAnnotatorFilter === "UNASSIGNED" && sample.assignmentCount > 0) return false;
+      if (managerAnnotatorFilter !== "UNASSIGNED" && !sample.annotatorCodes.includes(managerAnnotatorFilter)) return false;
+    }
+    if (managerStatusFilter === "UNCLAIMED" && sample.state !== "UNCLAIMED") return false;
+    if (managerStatusFilter === "IN_PROGRESS" && sample.state !== "IN_PROGRESS") return false;
+    if (managerStatusFilter === "COVERED" && sample.state !== "COVERED") return false;
+    if (managerStatusFilter === "ATTENTION" && !sample.needsAttention) return false;
+    return true;
+  }), [managerAnnotatorFilter, managerBatchFilter, managerMonthFilter, managerSampleRows, managerStatusFilter]);
+  const managerCoverage = useMemo(() => {
+    const readySamples = filteredManagerSamples.length;
+    const assignedSamples = filteredManagerSamples.filter((sample) => sample.assignmentCount > 0).length;
+    const coveredSamples = filteredManagerSamples.filter((sample) => sample.covered).length;
+    const doubleCovered = filteredManagerSamples.filter((sample) => sample.requiredAnnotators === 2 && sample.covered).length;
+    const tripleCovered = filteredManagerSamples.filter((sample) => sample.requiredAnnotators === 3 && sample.covered).length;
+    const requiredAssignments = filteredManagerSamples.reduce((sum, sample) => sum + sample.requiredAnnotators, 0);
+    const submittedAssignments = filteredManagerSamples.reduce((sum, sample) => sum + Math.min(sample.submittedCount, sample.requiredAnnotators), 0);
+    const attentionSamples = filteredManagerSamples.filter((sample) => sample.needsAttention).length;
+    return { readySamples, assignedSamples, coveredSamples, doubleCovered, tripleCovered, requiredAssignments, submittedAssignments, attentionSamples };
+  }, [filteredManagerSamples]);
+  const managerProjectProgress = useMemo(() => {
+    const groups = new Map<string, typeof filteredManagerSamples>();
+    for (const sample of filteredManagerSamples) {
+      const key = sample.projectBatchId || "UNMAPPED";
+      groups.set(key, [...(groups.get(key) ?? []), sample]);
+    }
+    return [...groups.entries()].map(([projectBatchId, samples]) => ({
+      projectBatchId,
+      code: samples[0]?.projectBatchCode || (projectBatchId === "UNMAPPED" ? "Chưa liên kết batch" : projectBatchId),
+      title: samples[0]?.projectBatchTitle || "",
+      months: [...new Set(samples.map((sample) => sample.publishMonth).filter(Boolean))].join(", "),
+      ready: samples.length,
+      assigned: samples.filter((sample) => sample.assignmentCount > 0).length,
+      covered: samples.filter((sample) => sample.covered).length,
+      submitted: samples.reduce((sum, sample) => sum + Math.min(sample.submittedCount, sample.requiredAnnotators), 0),
+      required: samples.reduce((sum, sample) => sum + sample.requiredAnnotators, 0),
+      attention: samples.filter((sample) => sample.needsAttention).length,
+      lastActivityAt: samples.reduce<string | null>((latest, sample) => !sample.lastActivityAt ? latest : !latest || Date.parse(sample.lastActivityAt) > Date.parse(latest) ? sample.lastActivityAt : latest, null)
+    })).sort((a, b) => b.ready - a.ready);
+  }, [filteredManagerSamples]);
+  const managerWorkload = useMemo(() => {
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return annotationMembers.map((member) => {
+      const assignments = (managerOverview?.assignments ?? []).filter((assignment) => assignment.annotatorCode === member.code);
+      const submitted = assignments.filter((assignment) => assignment.status === "SUBMITTED" || assignment.status === "REVIEWED");
+      const open = assignments.filter((assignment) => assignment.status !== "SUBMITTED" && assignment.status !== "REVIEWED");
+      const lastSevenDays = submitted.filter((assignment) => assignment.submitted_at && Date.parse(assignment.submitted_at) >= weekAgo).length;
+      const review = assignments.filter((assignment) => assignment.needsReview || assignment.confidence === 1).length;
+      const lastActivityAt = assignments.reduce<string | null>((latest, assignment) => {
+        const candidate = assignment.submitted_at || assignment.assigned_at;
+        return !candidate ? latest : !latest || Date.parse(candidate) > Date.parse(latest) ? candidate : latest;
+      }, null);
+      return { member, total: assignments.length, submitted: submitted.length, open: open.length, lastSevenDays, review, lastActivityAt };
+    });
+  }, [managerOverview]);
+  const managerAttentionQueue = useMemo(() => filteredManagerSamples.filter((sample) => sample.needsAttention || (sample.assignmentCount > 0 && !sample.covered)).sort((a, b) => {
+    const score = (sample: typeof a) => sample.reviewCount * 100 + sample.heldCount * 10 + (sample.covered ? 0 : 1);
+    return score(b) - score(a);
+  }).slice(0, 12), [filteredManagerSamples]);
+  const managerTechnicalBatches = useMemo(() => {
+    const groups = new Map<string, ManagerAssignment[]>();
+    for (const assignment of managerOverview?.assignments ?? []) groups.set(assignment.annotation_batch_id, [...(groups.get(assignment.annotation_batch_id) ?? []), assignment]);
+    return [...groups.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [managerOverview]);
   const currentPositiveStrategies = selectedDraft ? strategyOptions.filter((strategy) => selectedDraft[strategy.key] === 1).map((strategy) => strategy.label) : [];
 
   function draftFromAssignment(assignment: AnnotationAssignment): AnnotationDraftState {
@@ -4211,12 +4342,13 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
     }
     const assignments = (payload.assignments ?? []) as AnnotationAssignment[];
     setAnnotationAssignments(assignments);
+    setManagerOverview((payload.managerOverview ?? null) as ManagerOverview | null);
     setAnnotationStats(payload.stats ?? { readySamples: 0, assignments: 0, submitted: 0, notStarted: 0, inProgress: 0, reviewQueue: 0 });
     setAnnotationDrafts(Object.fromEntries(assignments.map((assignment) => [assignment.id, draftFromAssignment(assignment)])));
     const preferred = preferOpen ? "" : nextSelectedId || selectedAnnotationId;
     const nextSelected = assignments.find((assignment) => assignment.id === preferred)?.id ?? assignments.find((assignment) => assignment.status !== "SUBMITTED" && assignment.status !== "REVIEWED")?.id ?? assignments[0]?.id ?? "";
     setSelectedAnnotationId(nextSelected);
-    setAnnotationMessage(assignments.length ? "Dữ liệu gán nhãn đã sẵn sàng." : "Chưa có mẫu gán nhãn. Bấm lấy mẫu random khi đã có mẫu VALID.");
+    setAnnotationMessage(isManagerView ? "Đã tải toàn bộ dữ liệu điều phối Role 3." : assignments.length ? "Dữ liệu gán nhãn đã sẵn sàng." : "Chưa có mẫu gán nhãn. Bấm lấy mẫu random khi đã có mẫu VALID.");
   }
 
   useEffect(() => {
@@ -4295,69 +4427,45 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
           <Card>
             <CardHeader className="items-center justify-between gap-3 md:flex">
               <div>
-                <CardTitle>Điều phối gán nhãn</CardTitle>
-                <p className="mt-2 text-sm leading-6 text-slate-500">Theo dõi mẫu annotation-ready, workload annotator, mẫu thiếu người gán và hàng chờ QC/phân xử.</p>
+                <div className="flex flex-wrap items-center gap-2"><CardTitle>Điều phối gán nhãn</CardTitle><Badge className="bg-violet-50 text-violet-700">Toàn dataset</Badge></div>
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-500">Theo dõi độ phủ mẫu, số lượt gán, tiến độ theo batch lớn và các trường hợp cần PM chú ý. Bộ lọc chỉ thay đổi cách xem, không thay đổi dữ liệu.</p>
               </div>
-              <Badge className="bg-violet-50 text-violet-700">{annotationMessage}</Badge>
+              <div className="flex flex-wrap items-center gap-2"><Badge className="bg-slate-100 text-slate-700">{managerOverview?.generatedAt ? `Cập nhật ${new Date(managerOverview.generatedAt).toLocaleString("vi-VN")}` : annotationMessage}</Badge><Button type="button" onClick={() => void loadAnnotationAssignments()} disabled={isAnnotationLoading} className="bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{isAnnotationLoading ? "Đang tải..." : "Làm mới"}</Button></div>
             </CardHeader>
             <CardContent className="grid gap-4">
-              <div className="grid gap-3 md:grid-cols-6">
-                <StatTile label="Ready" value={annotationStats.readySamples} />
-                <StatTile label="Assignment" value={annotationStats.assignments} />
-                <StatTile label="Đã nộp" value={annotationStats.submitted} />
-                <StatTile label="Đang làm" value={annotationStats.inProgress} />
-                <StatTile label="Thiếu annotator" value={incompleteAnnotationSamples.length} />
-                <StatTile label="Triple" value={tripleAnnotationSamples} />
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <StatTile label="Mẫu trong dataset" value={managerCoverage.readySamples} />
+                <StatTile label="Mẫu đã có người nhận" value={managerCoverage.assignedSamples} />
+                <StatTile label="Mẫu đủ lượt gán" value={managerCoverage.coveredSamples} />
+                <StatTile label="Mẫu cần chú ý" value={managerCoverage.attentionSamples} />
+              </div>
+              <div className="grid gap-3 rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-100 md:grid-cols-4">
+                <ManagerMetric label="Độ phủ 2 annotator" value={`${managerCoverage.doubleCovered.toLocaleString("vi-VN")} mẫu`} note="đủ 2/2 lượt" />
+                <ManagerMetric label="Độ phủ 3 annotator" value={`${managerCoverage.tripleCovered.toLocaleString("vi-VN")} mẫu`} note="đủ 3/3 lượt" />
+                <ManagerMetric label="Lượt đã nộp" value={`${managerCoverage.submittedAssignments.toLocaleString("vi-VN")} / ${managerCoverage.requiredAssignments.toLocaleString("vi-VN")}`} note="không tính lượt dư" />
+                <ManagerMetric label="Chưa nhận mẫu" value={(managerCoverage.readySamples - managerCoverage.assignedSamples).toLocaleString("vi-VN")} note="còn trong pool random" />
+              </div>
+              <div className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-black text-slate-950">Bộ lọc quan sát</h3><p className="mt-1 text-xs font-semibold text-slate-500">Mặc định xem toàn dataset; chọn một batch để soi riêng khi cần.</p></div><Button type="button" onClick={() => { setManagerBatchFilter("ALL"); setManagerMonthFilter("ALL"); setManagerStatusFilter("ALL"); setManagerAnnotatorFilter("ALL"); }} className="bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Xóa bộ lọc</Button></div>
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  <ManagerFilter label="Batch lớn" value={managerBatchFilter} onChange={setManagerBatchFilter}><option value="ALL">Tất cả batch lớn</option>{managerBatchOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</ManagerFilter>
+                  <ManagerFilter label="Tháng dữ liệu" value={managerMonthFilter} onChange={setManagerMonthFilter}><option value="ALL">Tất cả tháng</option>{managerMonthOptions.map((month) => <option key={month} value={month}>{month}</option>)}</ManagerFilter>
+                  <ManagerFilter label="Trạng thái" value={managerStatusFilter} onChange={setManagerStatusFilter}><option value="ALL">Tất cả trạng thái</option><option value="UNCLAIMED">Chưa có người nhận</option><option value="IN_PROGRESS">Đang thiếu lượt</option><option value="COVERED">Đủ lượt gán</option><option value="ATTENTION">Cần chú ý</option></ManagerFilter>
+                  <ManagerFilter label="Annotator" value={managerAnnotatorFilter} onChange={setManagerAnnotatorFilter}><option value="ALL">Tất cả annotator</option><option value="UNASSIGNED">Chưa có người nhận</option>{annotationMembers.map((member) => <option key={member.code} value={member.code}>{member.code} · {member.name}</option>)}</ManagerFilter>
+                </div>
               </div>
               <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
                 <Card className="p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="font-black text-slate-950">Batch gán nhãn</h3>
-                      <p className="mt-1 text-xs font-semibold text-slate-500">Batch random chỉ chứa sample_id và headline_annotation cho annotator.</p>
-                    </div>
-                    <Badge className="bg-white text-violet-700">{Object.keys(batchGroups).length} batch</Badge>
-                  </div>
-                  <div className="mt-4 grid gap-2">
-                    {Object.entries(batchGroups).length ? Object.entries(batchGroups).map(([batchId, assignments]) => {
-                      const submitted = assignments.filter((assignment) => assignment.status === "SUBMITTED" || assignment.status === "REVIEWED").length;
-                      const progress = assignments.length ? Math.round((submitted / assignments.length) * 100) : 0;
-                      return (
-                        <div key={batchId} className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-100">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <b className="font-mono text-xs text-slate-950">{batchId}</b>
-                            <Badge className="bg-white text-slate-700">{submitted}/{assignments.length} nộp</Badge>
-                          </div>
-                          <Progress value={progress} className="mt-3 h-1.5" indicatorClassName="bg-violet-500" />
-                          <div className="mt-3 grid gap-1 text-xs font-semibold text-slate-500">
-                            {assignments.slice(0, 5).map((assignment) => <div key={assignment.id} className="flex justify-between gap-2 rounded-xl bg-white px-3 py-2"><span className="truncate">{assignment.sampleId}</span><b>{assignment.annotatorCode}</b></div>)}
-                            {assignments.length > 5 ? <span className="px-3 text-slate-400">+{assignments.length - 5} assignment</span> : null}
-                          </div>
-                        </div>
-                      );
-                    }) : <EmptyAnnotationState title="Chưa có batch gán nhãn" note="Khi annotator lấy mẫu random, batch ngày sẽ xuất hiện tại đây." />}
-                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-black text-slate-950">Tiến độ theo batch lớn</h3><p className="mt-1 text-xs font-semibold text-slate-500">Độ phủ mẫu và lượt đã nộp được tách riêng để tránh nhầm một mẫu có 2–3 assignment.</p></div><Badge className="bg-white text-violet-700">{managerProjectProgress.length} batch</Badge></div>
+                  <div className="mt-4 grid gap-2">{managerProjectProgress.length ? managerProjectProgress.map((batch) => <ManagerProjectBatchCard key={batch.projectBatchId} batch={batch} />) : <EmptyAnnotationState title="Chưa có dữ liệu batch" note="Chưa có mẫu VALID hoặc chưa tải được dữ liệu điều phối." />}</div>
                 </Card>
                 <div className="grid content-start gap-4">
-                  <Card className="p-4">
-                    <h3 className="font-black text-slate-950">Workload annotator</h3>
-                    <div className="mt-3 grid gap-2">
-                      {annotatorWorkload.map(({ member, total, submitted, review }) => {
-                        const progress = total ? Math.round((submitted / total) * 100) : 0;
-                        return <div key={member.code} className="rounded-xl bg-slate-50 p-3"><div className="flex justify-between gap-2 text-xs font-bold"><span>{member.code} · {member.name}</span><span>{submitted}/{total}</span></div><Progress value={progress} className="mt-2 h-1.5" indicatorClassName="bg-violet-500" />{review ? <span className="mt-1 block text-[11px] font-semibold text-amber-600">{review} mẫu cần review</span> : null}</div>;
-                      })}
-                    </div>
-                  </Card>
-                  <Card className="p-4">
-                    <h3 className="font-black text-slate-950">Mẫu cần theo dõi</h3>
-                    <div className="mt-3 grid gap-2 text-xs font-semibold text-slate-600">
-                      <div className="flex justify-between rounded-xl bg-slate-50 px-3 py-2"><span>Chưa đủ annotator</span><b>{incompleteAnnotationSamples.length}</b></div>
-                      <div className="flex justify-between rounded-xl bg-slate-50 px-3 py-2"><span>Confidence thấp / needs_review</span><b>{reviewAssignments.length}</b></div>
-                      <div className="flex justify-between rounded-xl bg-slate-50 px-3 py-2"><span>Chờ QC/phân xử</span><b>{annotationStats.reviewQueue}</b></div>
-                    </div>
-                  </Card>
+                  <Card className="p-4"><h3 className="font-black text-slate-950">Workload annotator</h3><p className="mt-1 text-xs font-semibold text-slate-500">Tổng assignment, đã nộp, còn mở và output 7 ngày gần nhất.</p><div className="mt-3 grid gap-2">{managerWorkload.map((workload) => <ManagerWorkloadCard key={workload.member.code} workload={workload} />)}</div></Card>
+                  <Card className="p-4"><h3 className="font-black text-slate-950">Tóm tắt trạng thái</h3><div className="mt-3 grid gap-2 text-xs font-semibold text-slate-600"><div className="flex justify-between rounded-xl bg-slate-50 px-3 py-2"><span>Đang thiếu lượt</span><b>{filteredManagerSamples.filter((sample) => sample.state === "IN_PROGRESS").length}</b></div><div className="flex justify-between rounded-xl bg-slate-50 px-3 py-2"><span>Chưa có người nhận</span><b>{filteredManagerSamples.filter((sample) => sample.state === "UNCLAIMED").length}</b></div><div className="flex justify-between rounded-xl bg-slate-50 px-3 py-2"><span>Cần chú ý</span><b>{managerCoverage.attentionSamples}</b></div></div></Card>
                 </div>
               </div>
+              <Card className="p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-black text-slate-950">Hàng cần chú ý</h3><p className="mt-1 text-xs font-semibold text-slate-500">Ưu tiên mẫu thiếu lượt, quá lâu chưa hoàn tất hoặc annotator đánh dấu cần review.</p></div><Badge className="bg-amber-50 text-amber-700">{managerAttentionQueue.length} mẫu hiển thị</Badge></div><div className="mt-3 grid gap-2">{managerAttentionQueue.length ? managerAttentionQueue.map((sample) => <ManagerAttentionCard key={sample.sampleId} sample={sample} />) : <EmptyAnnotationState title="Không có mẫu cần chú ý" note="Theo bộ lọc hiện tại, chưa phát hiện mẫu cần PM theo dõi." />}</div></Card>
+              <details className="rounded-2xl border border-slate-200 bg-slate-50 p-4"><summary className="cursor-pointer text-sm font-black text-slate-950">Dấu vết kỹ thuật — ANN_RANDOM_*</summary><p className="mt-2 text-xs font-semibold leading-5 text-slate-500">Đây là mã batch theo ngày do cơ chế lấy mẫu random sinh ra. PM chỉ mở phần này khi cần truy vết, không dùng nó thay thế batch lớn trong báo cáo.</p><div className="mt-3 grid gap-2">{managerTechnicalBatches.length ? managerTechnicalBatches.map(([batchId, assignments]) => <div key={batchId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs font-semibold"><span className="font-mono text-slate-700">{batchId}</span><span className="text-slate-500">{assignments.length} assignment · {assignments.filter((assignment) => assignment.status === "SUBMITTED" || assignment.status === "REVIEWED").length} đã nộp</span></div>) : <span className="text-xs font-semibold text-slate-500">Chưa có batch kỹ thuật.</span>}</div></details>
             </CardContent>
           </Card>
         </section>
@@ -4459,6 +4567,29 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
       </section>
     </>
   );
+}
+
+function ManagerMetric({ label, value, note }: { label: string; value: string; note: string }) {
+  return <div><p className="text-xs font-black uppercase tracking-wide text-slate-500">{label}</p><b className="mt-1 block text-xl text-slate-950">{value}</b><span className="text-xs font-semibold text-slate-500">{note}</span></div>;
+}
+
+function ManagerFilter({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string) => void; children: ReactNode }) {
+  return <label className="grid gap-1 text-xs font-bold text-slate-500">{label}<select value={value} onChange={(event) => onChange(event.target.value)} className="h-10 rounded-lg border border-input bg-white px-3 text-sm font-semibold text-slate-800">{children}</select></label>;
+}
+
+function ManagerProjectBatchCard({ batch }: { batch: { projectBatchId: string; code: string; title: string; months: string; ready: number; assigned: number; covered: number; submitted: number; required: number; attention: number; lastActivityAt: string | null } }) {
+  const coverage = batch.ready ? Math.round((batch.covered / batch.ready) * 100) : 0;
+  const submission = batch.required ? Math.round((batch.submitted / batch.required) * 100) : 0;
+  return <div className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-100"><div className="flex flex-wrap items-start justify-between gap-2"><div><b className="font-mono text-xs text-slate-950">{batch.code}</b><p className="mt-1 text-xs font-semibold text-slate-500">{batch.title || "Chưa có tên batch"}{batch.months ? ` · ${batch.months}` : ""}</p></div><Badge className={batch.attention ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}>{batch.covered}/{batch.ready} mẫu đủ lượt</Badge></div><div className="mt-3 grid gap-2 text-xs font-bold text-slate-600"><div><div className="mb-1 flex justify-between"><span>Độ phủ mẫu</span><span>{coverage}%</span></div><Progress value={coverage} className="h-1.5" indicatorClassName="bg-violet-500" /></div><div><div className="mb-1 flex justify-between"><span>Lượt đã nộp</span><span>{batch.submitted}/{batch.required} · {submission}%</span></div><Progress value={submission} className="h-1.5" indicatorClassName="bg-emerald-500" /></div></div><div className="mt-2 flex flex-wrap justify-between gap-2 text-[11px] font-semibold text-slate-500"><span>{batch.assigned}/{batch.ready} mẫu đã có người nhận</span><span>{batch.lastActivityAt ? `Cuối ${new Date(batch.lastActivityAt).toLocaleString("vi-VN")}` : "Chưa có hoạt động"}</span></div>{batch.attention ? <p className="mt-1 text-[11px] font-bold text-amber-700">{batch.attention} mẫu cần chú ý</p> : null}</div>;
+}
+
+function ManagerWorkloadCard({ workload }: { workload: { member: ProjectMember; total: number; submitted: number; open: number; lastSevenDays: number; review: number; lastActivityAt: string | null } }) {
+  const progress = workload.total ? Math.round((workload.submitted / workload.total) * 100) : 0;
+  return <div className="rounded-xl bg-slate-50 p-3"><div className="flex justify-between gap-2 text-xs font-bold"><span>{workload.member.code} · {workload.member.name}</span><span>{workload.submitted}/{workload.total}</span></div><Progress value={progress} className="mt-2 h-1.5" indicatorClassName="bg-violet-500" /><div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-500"><span>Đang mở {workload.open}</span><span>7 ngày {workload.lastSevenDays}</span>{workload.review ? <span className="text-amber-700">Review {workload.review}</span> : null}</div><span className="mt-1 block text-[10px] font-semibold text-slate-400">{workload.lastActivityAt ? `Hoạt động cuối ${new Date(workload.lastActivityAt).toLocaleString("vi-VN")}` : "Chưa có hoạt động"}</span></div>;
+}
+
+function ManagerAttentionCard({ sample }: { sample: { sampleId: string; headline: string; projectBatchCode: string | null; publishMonth: string | null; requiredAnnotators: number; submittedCount: number; covered: boolean; heldCount: number; reviewCount: number; annotatorCodes: string[] } }) {
+  return <div className="grid gap-2 rounded-xl bg-amber-50/60 p-3 ring-1 ring-amber-100 md:grid-cols-[minmax(0,1fr)_auto]"><div><div className="flex flex-wrap items-center gap-2"><b className="font-mono text-xs text-slate-950">{sample.sampleId}</b><Badge className={sample.covered ? "bg-violet-50 text-violet-700" : "bg-rose-50 text-rose-700"}>{sample.covered ? "Có review" : `${sample.submittedCount}/${sample.requiredAnnotators} lượt`}</Badge></div><p className="mt-1 line-clamp-2 text-sm font-semibold text-slate-800">{sample.headline || "Headline chưa tải được"}</p><p className="mt-1 text-[11px] font-semibold text-slate-500">{sample.projectBatchCode || "Chưa liên kết batch"}{sample.publishMonth ? ` · ${sample.publishMonth}` : ""} · {sample.annotatorCodes.length ? sample.annotatorCodes.join(", ") : "Chưa có người nhận"}</p></div><div className="text-left text-xs font-bold text-amber-800 md:text-right"><div>{sample.heldCount ? `${sample.heldCount} đang mở lâu` : ""}</div><div>{sample.reviewCount ? `${sample.reviewCount} cần review` : ""}</div></div></div>;
 }
 
 function EmptyAnnotationState({ title, note }: { title: string; note: string }) {

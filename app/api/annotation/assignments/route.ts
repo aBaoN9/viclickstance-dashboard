@@ -25,6 +25,27 @@ type AssignmentRow = {
 type ProcessedSample = {
   sample_id: string;
   headline_annotation: string;
+  processing_run_id?: string | null;
+  publish_month?: string | null;
+};
+
+type ManagerAssignmentRow = AssignmentRow & {
+  annotatorCode: string;
+  annotatorName: string | null;
+  confidence: number | null;
+  needsReview: boolean;
+};
+
+type ManagerSampleRow = {
+  sampleId: string;
+  headline: string;
+  publishMonth: string | null;
+  projectBatchId: string | null;
+  projectBatchCode: string | null;
+  projectBatchTitle: string | null;
+  projectBatchMonthStart: string | null;
+  projectBatchMonthEnd: string | null;
+  requiredAnnotators: number;
 };
 
 const annotationPayloadSchema = z.object({
@@ -80,6 +101,20 @@ function shuffle<T>(items: T[]) {
 
 function codeFromProfileName(name: string | null) {
   return name?.match(/^(A\d{2})\b/i)?.[1]?.toUpperCase() ?? null;
+}
+
+async function fetchAllRows(table: string, columns: string, configure?: (query: any) => any) {
+  const rows: any[] = [];
+  const pageSize = 1000;
+  for (let from = 0; ; from += pageSize) {
+    let query: any = supabaseAdmin!.from(table).select(columns).range(from, from + pageSize - 1);
+    if (configure) query = configure(query);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    rows.push(...(data ?? []));
+    if (!data || data.length < pageSize) break;
+  }
+  return rows;
 }
 
 function splitEvidence(value: string) {
@@ -201,24 +236,114 @@ async function loadAssignments(profileId: string, isManagerView: boolean) {
   }));
 }
 
+async function loadManagerOverview() {
+  const [samples, assignments, submissions, runs, batches, projectBatches] = await Promise.all([
+    fetchAllRows("processed_samples", "sample_id,headline_annotation,processing_run_id,publish_month", (query) => query.eq("overall_status", "VALID").order("sample_id", { ascending: true })),
+    fetchAllRows("annotation_assignments", "id,annotation_batch_id,sample_id,annotator_id,status,assigned_at,due_at,submitted_at,assignment_note", (query) => query.order("assigned_at", { ascending: false })),
+    fetchAllRows("annotation_submissions", "assignment_id,confidence,needs_review,submitted_at"),
+    fetchAllRows("processing_runs", "id,collection_batch_id"),
+    fetchAllRows("collection_batches", "crawl_batch_id,project_batch_id"),
+    fetchAllRows("project_batches", "id,project_batch_code,batch_title,month_start,month_end,status")
+  ]);
+
+  const annotatorIds = [...new Set(assignments.map((row) => row.annotator_id).filter(Boolean))] as string[];
+  const [profilesResult, usersResult] = await Promise.all([
+    annotatorIds.length
+      ? supabaseAdmin!.from("profiles").select("id,full_name").in("id", annotatorIds)
+      : Promise.resolve({ data: [], error: null }),
+    annotatorIds.length
+      ? supabaseAdmin!.auth.admin.listUsers({ page: 1, perPage: 200 })
+      : Promise.resolve({ data: { users: [] }, error: null })
+  ]);
+  if (profilesResult.error) throw new Error(profilesResult.error.message);
+  if (usersResult.error) throw new Error(usersResult.error.message);
+
+  const runById = new Map(runs.map((row) => [row.id, row]));
+  const batchById = new Map(batches.map((row) => [row.crawl_batch_id, row]));
+  const projectBatchById = new Map(projectBatches.map((row) => [row.id, row]));
+  const submissionByAssignment = new Map(submissions.map((row) => [row.assignment_id, row]));
+  const profileById = new Map((profilesResult.data ?? []).map((profile: any) => [profile.id, profile]));
+  const emailById = new Map((usersResult.data.users ?? []).map((user) => [user.id, user.email ?? null]));
+
+  const managerSamples: ManagerSampleRow[] = samples.map((sample) => {
+    const run = runById.get(sample.processing_run_id ?? "");
+    const batch = batchById.get(run?.collection_batch_id ?? "");
+    const projectBatch = projectBatchById.get(batch?.project_batch_id ?? "");
+    return {
+      sampleId: sample.sample_id,
+      headline: sample.headline_annotation ?? "",
+      publishMonth: sample.publish_month ?? projectBatch?.month_start ?? null,
+      projectBatchId: projectBatch?.id ?? null,
+      projectBatchCode: projectBatch?.project_batch_code ?? null,
+      projectBatchTitle: projectBatch?.batch_title ?? null,
+      projectBatchMonthStart: projectBatch?.month_start ?? null,
+      projectBatchMonthEnd: projectBatch?.month_end ?? null,
+      requiredAnnotators: requiredAnnotators(sample.sample_id)
+    };
+  });
+
+  const managerAssignments: ManagerAssignmentRow[] = assignments.map((row) => {
+    const profile = row.annotator_id ? profileById.get(row.annotator_id) : null;
+    const emailCode = emailById.get(row.annotator_id ?? "")?.match(/^([a-z]\d{2})@/i)?.[1]?.toUpperCase() ?? null;
+    const submission = submissionByAssignment.get(row.id);
+    return {
+      id: row.id,
+      annotation_batch_id: row.annotation_batch_id,
+      sample_id: row.sample_id,
+      annotator_id: row.annotator_id,
+      status: row.status,
+      assigned_at: row.assigned_at,
+      due_at: row.due_at,
+      submitted_at: row.submitted_at ?? submission?.submitted_at ?? null,
+      assignment_note: row.assignment_note,
+      annotatorCode: codeFromProfileName(profile?.full_name ?? null) ?? emailCode ?? "--",
+      annotatorName: profile?.full_name ?? null,
+      confidence: submission?.confidence == null ? null : Number(submission.confidence),
+      needsReview: Number(submission?.needs_review ?? 0) === 1
+    };
+  });
+
+  return {
+    generatedAt: new Date().toISOString(),
+    samples: managerSamples,
+    assignments: managerAssignments,
+    projectBatches: projectBatches.map((row) => ({
+      id: row.id,
+      code: row.project_batch_code,
+      title: row.batch_title,
+      monthStart: row.month_start,
+      monthEnd: row.month_end,
+      status: row.status
+    }))
+  };
+}
+
 async function annotationStats(profileId: string, isManagerView: boolean) {
-  const [readyResult, assignmentsResult, submissionsResult] = await Promise.all([
+  const [readyResult, assignmentsResult, submissionsResult, notStartedResult, inProgressResult, reviewResult] = await Promise.all([
     supabaseAdmin!.from("processed_samples").select("sample_id", { count: "exact", head: true }).eq("overall_status", "VALID"),
     isManagerView
-      ? supabaseAdmin!.from("annotation_assignments").select("id, status", { count: "exact" })
-      : supabaseAdmin!.from("annotation_assignments").select("id, status", { count: "exact" }).eq("annotator_id", profileId),
+      ? supabaseAdmin!.from("annotation_assignments").select("id", { count: "exact", head: true })
+      : supabaseAdmin!.from("annotation_assignments").select("id", { count: "exact", head: true }).eq("annotator_id", profileId),
     isManagerView
       ? supabaseAdmin!.from("annotation_submissions").select("id", { count: "exact", head: true })
-      : supabaseAdmin!.from("annotation_submissions").select("id, annotation_assignments!inner(annotator_id)", { count: "exact", head: true }).eq("annotation_assignments.annotator_id", profileId)
+      : supabaseAdmin!.from("annotation_submissions").select("id, annotation_assignments!inner(annotator_id)", { count: "exact", head: true }).eq("annotation_assignments.annotator_id", profileId),
+    isManagerView
+      ? supabaseAdmin!.from("annotation_assignments").select("id", { count: "exact", head: true }).eq("status", "NOT_STARTED")
+      : supabaseAdmin!.from("annotation_assignments").select("id", { count: "exact", head: true }).eq("annotator_id", profileId).eq("status", "NOT_STARTED"),
+    isManagerView
+      ? supabaseAdmin!.from("annotation_assignments").select("id", { count: "exact", head: true }).eq("status", "IN_PROGRESS")
+      : supabaseAdmin!.from("annotation_assignments").select("id", { count: "exact", head: true }).eq("annotator_id", profileId).eq("status", "IN_PROGRESS"),
+    isManagerView
+      ? supabaseAdmin!.from("annotation_assignments").select("id", { count: "exact", head: true }).in("status", ["SUBMITTED", "REVIEWED"])
+      : supabaseAdmin!.from("annotation_assignments").select("id", { count: "exact", head: true }).eq("annotator_id", profileId).in("status", ["SUBMITTED", "REVIEWED"])
   ]);
-  const assignments = (assignmentsResult.data ?? []) as Array<{ status: string }>;
   return {
     readySamples: readyResult.count ?? 0,
     assignments: assignmentsResult.count ?? 0,
     submitted: submissionsResult.count ?? 0,
-    notStarted: assignments.filter((item) => item.status === "NOT_STARTED").length,
-    inProgress: assignments.filter((item) => item.status === "IN_PROGRESS").length,
-    reviewQueue: assignments.filter((item) => item.status === "SUBMITTED" || item.status === "REVIEWED").length
+    notStarted: notStartedResult.count ?? 0,
+    inProgress: inProgressResult.count ?? 0,
+    reviewQueue: reviewResult.count ?? 0
   };
 }
 
@@ -376,11 +501,12 @@ export async function GET(request: Request) {
     const actingProfile = isManagerView && actingMemberCode ? await resolveActingAnnotator(actingMemberCode) : null;
     const scopedProfileId = actingProfile?.id ?? auth.profile.id;
     const scopedManagerView = isManagerView && !actingProfile;
-    const [assignments, stats] = await Promise.all([
-      loadAssignments(scopedProfileId, scopedManagerView),
-      annotationStats(scopedProfileId, scopedManagerView)
+    const [assignments, stats, managerOverview] = await Promise.all([
+      scopedManagerView ? Promise.resolve([]) : loadAssignments(scopedProfileId, false),
+      annotationStats(scopedProfileId, scopedManagerView),
+      scopedManagerView ? loadManagerOverview() : Promise.resolve(null)
     ]);
-    return Response.json({ success: true, assignments, stats, actingMemberCode: actingMemberCode?.toUpperCase() ?? null, policy: { defaultAnnotators: 2, tripleAnnotationRate: 20, randomMode: true } });
+    return Response.json({ success: true, assignments, stats, managerOverview, actingMemberCode: actingMemberCode?.toUpperCase() ?? null, policy: { defaultAnnotators: 2, tripleAnnotationRate: 20, randomMode: true } });
   } catch (error) {
     return Response.json({ success: false, message: error instanceof Error ? error.message : "Không tải được dữ liệu gán nhãn." }, { status: 500 });
   }
