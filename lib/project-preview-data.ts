@@ -1,11 +1,12 @@
 import "server-only";
+import { unstable_cache } from "next/cache";
 import { loadQcWorkspaceData } from "@/lib/qc-data";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 type Row = Record<string, any>;
 async function all(table: string, columns: string, configure?: (query: any) => any) { const rows: Row[] = []; for (let from = 0; ; from += 1000) { let query: any = supabaseAdmin!.from(table).select(columns).range(from, from + 999); if (configure) query = configure(query); const { data, error } = await query; if (error) throw new Error(error.message); rows.push(...(data ?? [])); if (!data || data.length < 1000) break; } return rows; }
 
-export async function loadProjectPreviewRows() {
+async function buildProjectPreviewRows() {
   if (!supabaseAdmin) throw new Error("Thiếu cấu hình Supabase server.");
   const [qc, rawRows, processedRows, runItems, runs, batches, projectBatches, assignments, submissions, finalRows] = await Promise.all([
     loadQcWorkspaceData(),
@@ -81,3 +82,5 @@ export async function loadProjectPreviewRows() {
   });
   return { rows, generatedAt: new Date().toISOString() };
 }
+
+export const loadProjectPreviewRows = unstable_cache(buildProjectPreviewRows, ["project-preview-rows-v2"], { revalidate: 60 });

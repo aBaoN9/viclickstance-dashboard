@@ -1,3 +1,4 @@
+import { unstable_cache } from "next/cache";
 import { DATASET_CONFIG, WORKFLOW } from "@/lib/viclickstance-schema";
 import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -81,12 +82,8 @@ function uniqueCount(rows: Row[], key: string) {
   return new Set(rows.map((row) => row[key]).filter(Boolean)).size;
 }
 
-export async function GET(request: Request) {
-  const auth = await requireApiProfile(request);
-  if ("response" in auth) return auth.response;
-
+async function buildDashboardSummary(requestedScope: string) {
   const errors: string[] = [];
-  const requestedScope = new URL(request.url).searchParams.get("scope") ?? "latest";
   const [projectBatches, profiles, sourceCount, categoryCount, exportCount] = await Promise.all([
     readRows("project_batches", "id, project_batch_code, batch_title, target_count, source_ids, category_codes, month_start, month_end, deadline, status, created_at", "created_at", errors),
     readRows("profiles", "id, role, is_active", "id", errors),
@@ -163,6 +160,7 @@ export async function GET(request: Request) {
   const rawByBatch = grouped(rawRows, "crawl_batch_id");
   const driveAudit = grouped(rawRows, "drive_upload_status");
   const driveSuccess = rawRows.filter((row) => row.drive_upload_status === "SUCCESS").length;
+  const driveSuccessByBatch = grouped(rawRows.filter((row) => row.drive_upload_status === "SUCCESS"), "crawl_batch_id");
   const validImages = images.filter((row) => eligibleRawIds.has(row.raw_id) && String(row.download_status).toLowerCase() === "success").length;
   const eligibleImages = images.filter((row) => eligibleRawIds.has(row.raw_id));
   const pipelineValues = [
@@ -193,7 +191,7 @@ export async function GET(request: Request) {
     createdAt: selectedBatch.created_at
   } : null;
 
-  return Response.json({
+  return {
     success: true,
     generatedAt: new Date().toISOString(),
     health: errors.length ? "needs_attention" : "connected",
@@ -295,7 +293,7 @@ export async function GET(request: Request) {
         status: item.status,
         target: Number(item.target_count ?? 0),
         saved: rawByBatch.get(item.crawl_batch_id) ?? 0,
-        driveSuccess: rawRows.filter((raw) => raw.crawl_batch_id === item.crawl_batch_id && raw.drive_upload_status === "SUCCESS").length
+        driveSuccess: driveSuccessByBatch.get(item.crawl_batch_id) ?? 0
       })),
       pipeline: WORKFLOW.map((name, index) => ({
         name,
@@ -303,5 +301,21 @@ export async function GET(request: Request) {
         status: pipelineValues[index] >= 100 ? "done" : pipelineValues[index] > 0 ? "active" : "todo"
       }))
     }
-  });
+  };
+}
+
+const loadCachedDashboardSummary = unstable_cache(buildDashboardSummary, ["dashboard-summary-v2"], { revalidate: 45 });
+
+export async function GET(request: Request) {
+  const auth = await requireApiProfile(request);
+  if ("response" in auth) return auth.response;
+  const url = new URL(request.url);
+  const requestedScope = url.searchParams.get("scope") ?? "latest";
+  const forceRefresh = url.searchParams.get("refresh") === "1";
+  try {
+    const payload = forceRefresh ? await buildDashboardSummary(requestedScope) : await loadCachedDashboardSummary(requestedScope);
+    return Response.json(payload, { headers: { "X-ViClickStance-Cache": forceRefresh ? "bypass" : "45s" } });
+  } catch (error) {
+    return Response.json({ success: false, message: error instanceof Error ? error.message : "Dashboard load failed." }, { status: 500 });
+  }
 }

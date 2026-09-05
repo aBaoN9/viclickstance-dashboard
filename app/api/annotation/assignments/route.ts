@@ -1,4 +1,5 @@
 ﻿import { z } from "zod";
+import { unstable_cache } from "next/cache";
 import { after } from "next/server";
 import { syncAnnotationDrive } from "@/lib/annotation-drive-sync";
 import { requireApiProfile } from "@/lib/api-auth";
@@ -247,23 +248,16 @@ async function loadManagerOverview() {
   ]);
 
   const annotatorIds = [...new Set(assignments.map((row) => row.annotator_id).filter(Boolean))] as string[];
-  const [profilesResult, usersResult] = await Promise.all([
-    annotatorIds.length
-      ? supabaseAdmin!.from("profiles").select("id,full_name").in("id", annotatorIds)
-      : Promise.resolve({ data: [], error: null }),
-    annotatorIds.length
-      ? supabaseAdmin!.auth.admin.listUsers({ page: 1, perPage: 200 })
-      : Promise.resolve({ data: { users: [] }, error: null })
-  ]);
+  const profilesResult = annotatorIds.length
+    ? await supabaseAdmin!.from("profiles").select("id,full_name").in("id", annotatorIds)
+    : { data: [], error: null };
   if (profilesResult.error) throw new Error(profilesResult.error.message);
-  if (usersResult.error) throw new Error(usersResult.error.message);
 
   const runById = new Map(runs.map((row) => [row.id, row]));
   const batchById = new Map(batches.map((row) => [row.crawl_batch_id, row]));
   const projectBatchById = new Map(projectBatches.map((row) => [row.id, row]));
   const submissionByAssignment = new Map(submissions.map((row) => [row.assignment_id, row]));
   const profileById = new Map((profilesResult.data ?? []).map((profile: any) => [profile.id, profile]));
-  const emailById = new Map((usersResult.data.users ?? []).map((user) => [user.id, user.email ?? null]));
 
   const managerSamples: ManagerSampleRow[] = samples.map((sample) => {
     const run = runById.get(sample.processing_run_id ?? "");
@@ -284,7 +278,6 @@ async function loadManagerOverview() {
 
   const managerAssignments: ManagerAssignmentRow[] = assignments.map((row) => {
     const profile = row.annotator_id ? profileById.get(row.annotator_id) : null;
-    const emailCode = emailById.get(row.annotator_id ?? "")?.match(/^([a-z]\d{2})@/i)?.[1]?.toUpperCase() ?? null;
     const submission = submissionByAssignment.get(row.id);
     return {
       id: row.id,
@@ -296,7 +289,7 @@ async function loadManagerOverview() {
       due_at: row.due_at,
       submitted_at: row.submitted_at ?? submission?.submitted_at ?? null,
       assignment_note: row.assignment_note,
-      annotatorCode: codeFromProfileName(profile?.full_name ?? null) ?? emailCode ?? "--",
+      annotatorCode: codeFromProfileName(profile?.full_name ?? null) ?? "--",
       annotatorName: profile?.full_name ?? null,
       confidence: submission?.confidence == null ? null : Number(submission.confidence),
       needsReview: Number(submission?.needs_review ?? 0) === 1
@@ -317,6 +310,8 @@ async function loadManagerOverview() {
     }))
   };
 }
+
+const loadCachedManagerOverview = unstable_cache(loadManagerOverview, ["annotation-manager-overview-v2"], { revalidate: 45 });
 
 async function annotationStats(profileId: string, isManagerView: boolean) {
   const [readyResult, assignmentsResult, submissionsResult, notStartedResult, inProgressResult, reviewResult] = await Promise.all([
@@ -504,7 +499,7 @@ export async function GET(request: Request) {
     const [assignments, stats, managerOverview] = await Promise.all([
       scopedManagerView ? Promise.resolve([]) : loadAssignments(scopedProfileId, false),
       annotationStats(scopedProfileId, scopedManagerView),
-      scopedManagerView ? loadManagerOverview() : Promise.resolve(null)
+      scopedManagerView ? loadCachedManagerOverview() : Promise.resolve(null)
     ]);
     return Response.json({ success: true, assignments, stats, managerOverview, actingMemberCode: actingMemberCode?.toUpperCase() ?? null, policy: { defaultAnnotators: 2, tripleAnnotationRate: 20, randomMode: true } });
   } catch (error) {

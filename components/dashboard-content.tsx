@@ -134,11 +134,12 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
   const [selectedBatchId, setSelectedBatchId] = useState("latest");
   const activeScope = scopeMode === "overall" ? "overall" : selectedBatchId;
 
-  const loadSummary = useCallback(async () => {
+  const loadSummary = useCallback(async (forceRefresh = false) => {
     if (!accessToken) return;
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/dashboard/summary?scope=${encodeURIComponent(activeScope)}`, {
+      const refreshQuery = forceRefresh ? "&refresh=1" : "";
+      const response = await fetch(`/api/dashboard/summary?scope=${encodeURIComponent(activeScope)}${refreshQuery}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
         cache: "no-store"
       });
@@ -148,6 +149,8 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
       setIsLoading(false);
     }
   }, [accessToken, activeScope]);
+
+  const refreshSummary = useCallback(() => loadSummary(true), [loadSummary]);
 
   useEffect(() => {
     void loadSummary();
@@ -163,7 +166,7 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
       { title: "Raw articles", value: raw.toLocaleString("vi-VN"), note: `${counts?.eligibleRawArticles ?? raw} đủ điều kiện · ${counts?.excludedRawArticles ?? 0} loại trừ`, tone: "emerald" },
       { title: "Processed samples", value: processed.toLocaleString("vi-VN"), note: `${counts?.validProcessedSamples ?? 0} mẫu VALID`, tone: "violet" },
       { title: "Collection batches", value: batches.toLocaleString("vi-VN"), note: `${counts?.projectBatches ?? 0} batch lớn trong phạm vi`, tone: "blue" },
-      { title: "Annotation submissions", value: submissions.toLocaleString("vi-VN"), note: `${counts?.annotatedSamples ?? 0} mẫu đã có nhãn`, tone: "amber" }
+      { title: "Tổng lượt gán đã nộp", value: submissions.toLocaleString("vi-VN"), note: `${counts?.annotatedSamples ?? 0} mẫu đã có ít nhất một nhãn`, tone: "amber" }
     ] as const;
   }, [summary]);
 
@@ -190,7 +193,8 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
         <div>
           <p className="text-xs font-black uppercase tracking-[0.18em] text-primary">Phạm vi báo cáo</p>
           <h2 className="mt-1 text-lg font-black text-slate-950">Chọn số liệu muốn theo dõi</h2>
-          <p className="mt-1 text-xs font-semibold text-slate-500">Mọi thẻ, biểu đồ và file CSV bên dưới dùng cùng một phạm vi.</p>
+          <p className="mt-1 text-xs font-semibold text-slate-500">Mọi thẻ, biểu đồ và file CSV bên dưới dùng cùng một phạm vi. Số liệu được gom tối đa 45 giây để giảm tải.</p>
+          {summary?.generatedAt ? <p className="mt-1 text-[11px] font-semibold text-slate-400">Cập nhật lúc {new Date(summary.generatedAt).toLocaleString("vi-VN")}</p> : null}
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
           <div className="inline-flex rounded-2xl bg-slate-100 p-1">
@@ -201,7 +205,7 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
         </div>
       </section>
 
-      <DashboardHero summary={summary} isLoading={isLoading} onRefresh={loadSummary} onExportCsv={downloadCsv} />
+      <DashboardHero summary={summary} isLoading={isLoading} onRefresh={refreshSummary} onExportCsv={downloadCsv} />
 
       <section className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-4">
         {liveStats.map((stat) => <StatCard key={stat.title} stat={stat} />)}
@@ -299,7 +303,7 @@ export function DashboardContent({ accessToken }: { accessToken?: string }) {
             <Button type="button" onClick={downloadCsv} disabled={!summary || isLoading} className="min-h-11 justify-start gap-2 rounded-2xl text-sm font-black">
               <Download className="h-4 w-4" /> Xuất CSV tiến trình
             </Button>
-            <Button type="button" onClick={loadSummary} disabled={!accessToken || isLoading} className="min-h-11 justify-start gap-2 rounded-2xl text-sm font-black text-slate-700">
+            <Button type="button" onClick={refreshSummary} disabled={!accessToken || isLoading} className="min-h-11 justify-start gap-2 rounded-2xl text-sm font-black text-slate-700">
               <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} /> {isLoading ? "Đang tải" : "Làm mới dữ liệu"}
             </Button>
             <div className="rounded-2xl bg-slate-50 p-4 text-sm font-semibold text-slate-600">
@@ -364,7 +368,7 @@ function DashboardHero({ summary, isLoading, onRefresh, onExportCsv }: { summary
       name: "Gán nhãn",
       done: submissions,
       target: counts?.annotationTarget ?? 0,
-      note: `${counts?.annotatedSamples ?? 0} mẫu đã có nhãn`,
+      note: `${counts?.annotatedSamples ?? 0} mẫu đã có ít nhất một nhãn`,
       color: "bg-amber-500"
     }
   ];
@@ -389,7 +393,7 @@ function DashboardHero({ summary, isLoading, onRefresh, onExportCsv }: { summary
         </div>
         <div className="mt-6 flex flex-wrap gap-2">
           <Button type="button" onClick={onRefresh} disabled={!summary || isLoading} className="min-h-10 rounded-full bg-white px-4 text-xs font-black text-slate-900 hover:bg-white/95">
-            <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? "animate-spin" : ""}`} /> {isLoading ? "Đang tải" : "Làm mới"}
+            <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? "animate-spin" : ""}`} /> {isLoading ? "Đang tải" : "Làm mới số liệu"}
           </Button>
           <Button type="button" onClick={onExportCsv} disabled={!summary} className="min-h-10 rounded-full border-white/30 bg-transparent px-4 text-xs font-black text-white hover:bg-white/10">
             <Download className="mr-2 h-4 w-4" /> Xuất CSV
