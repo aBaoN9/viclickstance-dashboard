@@ -1112,6 +1112,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   const [handoffChecks, setHandoffChecks] = useState<Record<string, CollectionHandoffCheck>>({});
   const [handoffErrors, setHandoffErrors] = useState<Record<string, string>>({});
   const [checkingHandoffBatchId, setCheckingHandoffBatchId] = useState("");
+  const [retryingDriveRawId, setRetryingDriveRawId] = useState("");
   const [isBulkHandoffChecking, setIsBulkHandoffChecking] = useState(false);
   const [collectionRefreshToken, setCollectionRefreshToken] = useState(0);
   const [collectionView, setCollectionView] = useState<CollectionView>("info");
@@ -2334,6 +2335,28 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     setSaveMessage(`Đã tải log lỗi của ${batchId}.`);
   };
 
+  const handleRetryCollectionDrive = async (batchId: string, rawId: string) => {
+    if (!accessToken || retryingDriveRawId) return;
+    setRetryingDriveRawId(rawId);
+    setSaveMessage(`Đang thử lưu lại ${rawId} lên Drive...`);
+    try {
+      const response = await fetch("/api/collection/retry-drive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ rawId })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không thử lưu lại Drive được.");
+      setSaveMessage(payload.message || `Đã lưu lại ${rawId} lên Drive.`);
+      await loadSavedCollectionRecords(batchId);
+      await runHandoffCheck(batchId, true);
+    } catch (error) {
+      setSaveMessage(error instanceof Error ? error.message : "Không thử lưu lại Drive được.");
+    } finally {
+      setRetryingDriveRawId("");
+    }
+  };
+
   const renderCollectionHandoffCheckCard = (batchId: string, check: CollectionHandoffCheck, compact = false) => (
     <div className={cn("grid gap-2 rounded-xl p-3 text-xs font-bold ring-1", check.canHandoff ? "bg-emerald-50 text-emerald-700 ring-emerald-100" : "bg-rose-50 text-rose-700 ring-rose-100")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2341,7 +2364,10 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
         {check.issues.length ? <div className="flex flex-wrap gap-2"><Button type="button" onClick={() => copyCollectionIssueLog(batchId)} className="h-7 bg-white px-2 text-[0.68rem] text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Copy log</Button><Button type="button" onClick={() => downloadCollectionIssueLog(batchId)} className="h-7 bg-white px-2 text-[0.68rem] text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Tải log</Button></div> : null}
       </div>
       {check.issues.length ? <div className="grid gap-2">
-        {check.issues.slice(0, compact ? 3 : 8).map((issue, index) => <div key={`${issue.code}-${issue.rawId ?? index}-${issue.path ?? issue.message}`} className="grid gap-1 rounded-lg bg-white/75 p-2 text-[0.68rem] text-slate-700 ring-1 ring-white"><div className="flex flex-wrap items-center justify-between gap-2"><b className={issue.severity === "BLOCKER" ? "text-rose-700" : "text-amber-700"}>{issue.severity === "BLOCKER" ? "Chặn" : "Cảnh báo"}: {issue.code}</b><div className="flex flex-wrap gap-2">{issue.rawId && savedRecordByRawId.get(issue.rawId ?? "") ? <Button type="button" onClick={() => setSelectedSavedRecord(savedRecordByRawId.get(issue.rawId ?? "") ?? null)} className="h-6 bg-white px-2 text-[0.65rem] text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50">Mở raw</Button> : null}<Button type="button" onClick={() => copyCollectionIssueLog(batchId, issue)} className="h-6 bg-white px-2 text-[0.65rem] text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Copy lỗi này</Button></div></div>{issue.rawId ? <span>raw_id: <b>{issue.rawId}</b></span> : null}{issue.path ? <span className="break-all">path: <b>{issue.path}</b></span> : null}<span className="break-words">{issue.message}</span></div>)}
+        {check.issues.slice(0, compact ? 3 : 8).map((issue, index) => {
+          const retryableDriveIssue = Boolean(issue.rawId) && (issue.code === "DRIVE_NOT_READY" || (issue.code === "DRIVE_FILE_MISSING" && !check.issues.some((other) => other.rawId === issue.rawId && other.code === "DRIVE_NOT_READY")));
+          return <div key={`${issue.code}-${issue.rawId ?? index}-${issue.path ?? issue.message}`} className="grid gap-1 rounded-lg bg-white/75 p-2 text-[0.68rem] text-slate-700 ring-1 ring-white"><div className="flex flex-wrap items-center justify-between gap-2"><b className={issue.severity === "BLOCKER" ? "text-rose-700" : "text-amber-700"}>{issue.severity === "BLOCKER" ? "Chặn" : "Cảnh báo"}: {issue.code}</b><div className="flex flex-wrap gap-2">{retryableDriveIssue ? <Button type="button" onClick={() => void handleRetryCollectionDrive(batchId, issue.rawId!)} disabled={Boolean(retryingDriveRawId)} className="h-6 bg-sky-600 px-2 text-[0.65rem] text-white hover:bg-sky-700">{retryingDriveRawId === issue.rawId ? "Đang lưu lại..." : "Thử lưu lại Drive"}</Button> : null}{issue.rawId && savedRecordByRawId.get(issue.rawId ?? "") ? <Button type="button" onClick={() => setSelectedSavedRecord(savedRecordByRawId.get(issue.rawId ?? "") ?? null)} className="h-6 bg-white px-2 text-[0.65rem] text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50">Mở raw</Button> : null}<Button type="button" onClick={() => copyCollectionIssueLog(batchId, issue)} className="h-6 bg-white px-2 text-[0.65rem] text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Copy lỗi này</Button></div></div>{issue.rawId ? <span>raw_id: <b>{issue.rawId}</b></span> : null}{issue.path ? <span className="break-all">path: <b>{issue.path}</b></span> : null}<span className="break-words">{issue.message}</span></div>;
+        })}
         {check.issues.length > (compact ? 3 : 8) ? <span className="text-[0.68rem] font-black">+{check.issues.length - (compact ? 3 : 8)} lỗi/cảnh báo khác. Bấm Tải log để gửi đầy đủ.</span> : null}
       </div> : null}
     </div>
