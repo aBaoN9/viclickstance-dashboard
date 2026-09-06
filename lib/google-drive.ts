@@ -70,7 +70,6 @@ const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 let cachedKey: ServiceAccountKey | null = null;
 let cachedToken: DriveToken | null = null;
 let cachedTokenKey: "oauth" | "service-account" | null = null;
-let oauthUnavailable = false;
 
 function base64Url(value: Buffer | string) {
   return Buffer.from(value).toString("base64").replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
@@ -101,10 +100,6 @@ function hasOAuthConfig() {
     process.env.GOOGLE_OAUTH_CLIENT_SECRET &&
     process.env.GOOGLE_OAUTH_REFRESH_TOKEN
   );
-}
-
-function hasServiceAccountConfig() {
-  return Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
 }
 
 async function getOAuthAccessToken() {
@@ -175,18 +170,9 @@ async function getServiceAccountAccessToken() {
 }
 
 async function getAccessToken() {
-  const tokenKey = hasOAuthConfig() && !oauthUnavailable ? "oauth" : "service-account";
+  const tokenKey = hasOAuthConfig() ? "oauth" : "service-account";
   if (cachedTokenKey === tokenKey && cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.accessToken;
-  if (tokenKey === "service-account") return getServiceAccountAccessToken();
-  try {
-    return await getOAuthAccessToken();
-  } catch (error) {
-    if (!hasServiceAccountConfig()) throw error;
-    oauthUnavailable = true;
-    cachedToken = null;
-    cachedTokenKey = null;
-    return getServiceAccountAccessToken();
-  }
+  return tokenKey === "oauth" ? getOAuthAccessToken() : getServiceAccountAccessToken();
 }
 
 async function driveFetch<T>(url: string, init: RequestInit = {}) {
@@ -740,7 +726,7 @@ export async function syncCollectionRawToDrive(input: CollectionRawDriveSyncInpu
 }
 
 export function isGoogleDriveConfigured() {
-  const hasServiceAccount = hasServiceAccountConfig();
+  const hasServiceAccount = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
   const hasOAuth = Boolean(
     process.env.GOOGLE_OAUTH_CLIENT_ID &&
     process.env.GOOGLE_OAUTH_CLIENT_SECRET &&
