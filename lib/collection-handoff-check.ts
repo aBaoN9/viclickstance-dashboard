@@ -68,7 +68,7 @@ function fileNameFromPath(path: unknown) {
   return String(path ?? "").split("/").filter(Boolean).pop() ?? "";
 }
 
-export async function runCollectionHandoffCheck(batchId: string, options: { driveAudit?: boolean } = {}): Promise<CollectionHandoffCheck> {
+export async function runCollectionHandoffCheck(batchId: string, options: { driveAudit?: boolean; allowPartial?: boolean } = {}): Promise<CollectionHandoffCheck> {
   if (!supabaseAdmin) throw new Error("Thiếu cấu hình Supabase trên server.");
 
   const { data: batch, error: batchError } = await supabaseAdmin
@@ -133,7 +133,7 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
   }
 
   if (!rows.length) issues.push({ severity: "BLOCKER", code: "NO_RAW", message: "Batch chưa có raw nào." });
-  if (target > 0 && rows.length < target) issues.push({ severity: "BLOCKER", code: "TARGET_NOT_MET", message: `Chưa đủ số lượng: ${rows.length}/${target} raw.` });
+  if (target > 0 && rows.length < target) issues.push({ severity: options.allowPartial ? "WARNING" : "BLOCKER", code: "TARGET_NOT_MET", message: `Chưa đủ số lượng: ${rows.length}/${target} raw.${options.allowPartial ? " Có thể nộp số hiện có nếu ghi rõ lý do thiếu." : ""}` });
 
   for (const row of rows) {
     const rawId = String(row.raw_id);

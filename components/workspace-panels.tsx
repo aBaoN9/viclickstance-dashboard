@@ -1108,6 +1108,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   const [savedRecordReplacementInputKey, setSavedRecordReplacementInputKey] = useState(0);
   const [confirmRawOpen, setConfirmRawOpen] = useState(false);
   const [confirmSubmitBatchOpen, setConfirmSubmitBatchOpen] = useState(false);
+  const [collectionShortfallReason, setCollectionShortfallReason] = useState("");
   const [isSubmittingBatch, setIsSubmittingBatch] = useState(false);
   const [handoffChecks, setHandoffChecks] = useState<Record<string, CollectionHandoffCheck>>({});
   const [handoffErrors, setHandoffErrors] = useState<Record<string, string>>({});
@@ -2102,14 +2103,14 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     setSaveMessage("Đang đồng bộ lại batch và thống kê từ Supabase...");
   };
 
-  const runHandoffCheck = async (batchId = selectedBatch.id, driveAudit = true) => {
+  const runHandoffCheck = async (batchId = selectedBatch.id, driveAudit = true, allowPartial = false) => {
     if (!accessToken) {
       setSaveMessage("Cần đăng nhập để kiểm tra bàn giao.");
       return null;
     }
     setCheckingHandoffBatchId(batchId);
     try {
-      const response = await fetch(`/api/collection/handoff-check?batchId=${encodeURIComponent(batchId)}&driveAudit=${driveAudit ? "1" : "0"}`, { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
+      const response = await fetch(`/api/collection/handoff-check?batchId=${encodeURIComponent(batchId)}&driveAudit=${driveAudit ? "1" : "0"}&allowPartial=${allowPartial ? "1" : "0"}`, { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không kiểm tra được bàn giao batch.");
       const result = payload as CollectionHandoffCheck & { success: true };
@@ -2128,8 +2129,8 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     }
   };
 
-  const submitCollectionBatch = async (batchId: string, handoffType: "PARTIAL" | "FINAL") => {
-    const check = handoffChecks[batchId] ?? await runHandoffCheck(batchId);
+  const submitCollectionBatch = async (batchId: string, handoffType: "PARTIAL" | "FINAL", shortfallReason = "") => {
+    const check = handoffType === "PARTIAL" ? await runHandoffCheck(batchId, true, true) : handoffChecks[batchId] ?? await runHandoffCheck(batchId);
     if (!check?.canHandoff) return;
     setIsSubmittingBatch(true);
     try {
@@ -2137,7 +2138,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
       const response = await fetch("/api/collection/submit-batch", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
-        body: JSON.stringify({ batchId, handoffType })
+        body: JSON.stringify({ batchId, handoffType, shortfallReason })
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không nộp được batch.");
@@ -2158,21 +2159,32 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   };
 
   const handleSubmitBatch = async () => {
+    const partial = selectedBatchCollected < selectedBatch.target;
+    if (partial && collectionShortfallReason.trim().length < 5) {
+      setSaveMessage("Hãy ghi rõ lý do không tìm đủ bài trước khi nộp số hiện có.");
+      return;
+    }
     setConfirmSubmitBatchOpen(false);
-    await submitCollectionBatch(selectedBatch.id, "FINAL");
+    await submitCollectionBatch(selectedBatch.id, partial ? "PARTIAL" : "FINAL", collectionShortfallReason.trim());
   };
 
   const handleSubmitCollectionBatch = async (batchId: string) => {
     const batch = visibleCollectionBatches.find((item) => item.id === batchId) ?? scopedBatches.find((item) => item.id === batchId);
     const collected = batch ? getCollectionBatchCollected(batch) : 0;
     const target = batch?.target ?? 0;
-    if (!batch || collected < target) {
-      setSaveMessage("Batch con chưa đủ raw để gửi sang Xử lý.");
+    if (!batch || collected <= 0) {
+      setSaveMessage("Batch con chưa có raw hợp lệ để gửi sang Xử lý.");
       return;
     }
-    const confirmed = window.confirm(`Gửi ${batchId} sang nhóm Xử lý? Batch này có ${collected}/${target} raw và sẽ tạo processing run từ snapshot hiện tại.`);
+    const partial = collected < target;
+    const shortfallReason = partial ? window.prompt(`Batch mới có ${collected}/${target} raw. Ghi lý do không tìm đủ bài để nộp số hiện có:`, "Không tìm đủ bài hợp lệ theo đúng nguồn, tháng và category.")?.trim() ?? "" : "";
+    if (partial && shortfallReason.length < 5) {
+      setSaveMessage("Đã hủy nộp vì chưa có lý do thiếu số lượng.");
+      return;
+    }
+    const confirmed = window.confirm(`Gửi ${batchId} sang nhóm Xử lý? Batch này có ${collected}/${target} raw${partial ? " và sẽ được ghi nhận là nộp thiếu" : ""}.`);
     if (!confirmed) return;
-    await submitCollectionBatch(batchId, "FINAL");
+    await submitCollectionBatch(batchId, partial ? "PARTIAL" : "FINAL", shortfallReason);
   };
 
 
@@ -2203,7 +2215,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     { id: "review", label: "Kiểm tra & lưu", note: "checklist, preview CSV, lưu Raw" }
   ] as const satisfies ReadonlyArray<{ id: CollectionWizardStep; label: string; note: string }>;
   const currentWizardIndex = wizardSteps.findIndex((step) => step.id === collectionWizardStep);
-  const isBatchReadyToSubmit = selectedBatch.target > 0 && selectedBatchCollected >= selectedBatch.target;
+  const isBatchReadyToSubmit = selectedBatchCollected > 0;
   const handleWizardStepChange = (step: CollectionWizardStep) => {
     setCollectionWizardStep(step);
     handleSaveDraft();
@@ -2442,7 +2454,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
                   <div className="grid gap-2 md:grid-cols-2">{visibleCollectionBatches.map((batch) => {
                     const collected = getCollectionBatchCollected(batch);
                     const progress = batch.target > 0 ? Math.min(100, Math.round((collected / batch.target) * 100)) : 0;
-                    const canSubmit = batch.target > 0 && collected >= batch.target;
+                    const canSubmit = collected > 0;
                     const isSent = isCollectionBatchSent(batch.status);
                     const sourceConfig = allSources.find((source) => source.id === batch.sourceId);
                     const guideBlocked = sourceConfig?.isActive === false || sourceConfig?.isGuideAligned === false;
@@ -2451,7 +2463,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
                       <p className="mt-1 text-slate-500">{batch.sourceId} {"·"} {batch.month} {"·"} {batch.category} {"·"} STT {batch.rangeStart ?? 1}{"→"}{batch.rangeEnd ?? batch.target}</p>
                       <div className="mt-2 flex justify-between font-bold text-slate-500"><span>{collected}/{batch.target}</span><span>{collectionBatchStatusLabel(batch.status)}</span></div>
                       <Progress value={progress} className="mt-2 h-1.5" indicatorClassName={isSent ? "bg-emerald-500" : "bg-sky-500"} />
-                      {isSent ? <div className="mt-3 grid gap-2 rounded-xl bg-white/80 p-2 text-[0.68rem] font-bold text-emerald-700 ring-1 ring-emerald-100"><span>{"Batch này đã gửi sang nhóm Xử lý, không mở thu thập tiếp."}</span><Button onClick={() => handleViewSentCollectionBatch(batch.id)} className="h-8 w-fit bg-white px-3 text-xs text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50">{"Xem raw đã lưu"}</Button></div> : guideBlocked ? <div className="mt-3 rounded-xl bg-amber-50 p-3 text-[0.72rem] font-bold text-amber-800 ring-1 ring-amber-200"><span className="block">{sourceConfig?.isActive === false ? "Nguồn đang tạm dừng theo quyết định PM." : "Tạm khóa nguồn để sửa đúng guide."}</span><span className="mt-1 block font-semibold">{sourceConfig?.isActive === false ? "Không thu thập thêm; dữ liệu cũ vẫn được giữ nguyên." : <>Supabase: {sourceConfig?.name ?? batch.sourceId} · Guide: {sourceConfig?.expectedName ?? batch.sourceId}. Dữ liệu cũ vẫn được giữ nguyên.</>}</span></div> : <div className="mt-3 grid gap-2 sm:grid-cols-3"><Button onClick={() => handleStartCollectionBatch(batch.id)} className="h-9 w-full text-xs">{"Làm batch này"}</Button><Button onClick={() => runHandoffCheck(batch.id)} disabled={checkingHandoffBatchId === batch.id || !canSubmit} className="h-9 w-full bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 text-xs">{checkingHandoffBatchId === batch.id ? "Đang kiểm..." : "Kiểm tra"}</Button><Button onClick={() => handleSubmitCollectionBatch(batch.id)} disabled={isSubmittingBatch || !canSubmit || !handoffChecks[batch.id]?.canHandoff} className="h-9 w-full bg-white text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50 text-xs">{canSubmit ? "Gửi xử lý" : "Chưa đủ raw"}</Button></div>}
+                      {isSent ? <div className="mt-3 grid gap-2 rounded-xl bg-white/80 p-2 text-[0.68rem] font-bold text-emerald-700 ring-1 ring-emerald-100"><span>{"Batch này đã gửi sang nhóm Xử lý, không mở thu thập tiếp."}</span><Button onClick={() => handleViewSentCollectionBatch(batch.id)} className="h-8 w-fit bg-white px-3 text-xs text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50">{"Xem raw đã lưu"}</Button></div> : guideBlocked ? <div className="mt-3 rounded-xl bg-amber-50 p-3 text-[0.72rem] font-bold text-amber-800 ring-1 ring-amber-200"><span className="block">{sourceConfig?.isActive === false ? "Nguồn đang tạm dừng theo quyết định PM." : "Tạm khóa nguồn để sửa đúng guide."}</span><span className="mt-1 block font-semibold">{sourceConfig?.isActive === false ? "Không thu thập thêm; dữ liệu cũ vẫn được giữ nguyên." : <>Supabase: {sourceConfig?.name ?? batch.sourceId} · Guide: {sourceConfig?.expectedName ?? batch.sourceId}. Dữ liệu cũ vẫn được giữ nguyên.</>}</span></div> : <div className="mt-3 grid gap-2 sm:grid-cols-3"><Button onClick={() => handleStartCollectionBatch(batch.id)} className="h-9 w-full text-xs">{"Làm batch này"}</Button><Button onClick={() => runHandoffCheck(batch.id, true, collected < batch.target)} disabled={checkingHandoffBatchId === batch.id || !canSubmit} className="h-9 w-full bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 text-xs">{checkingHandoffBatchId === batch.id ? "Đang kiểm..." : "Kiểm tra"}</Button><Button onClick={() => handleSubmitCollectionBatch(batch.id)} disabled={isSubmittingBatch || !canSubmit} className="h-9 w-full bg-white text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50 text-xs">{canSubmit ? collected < batch.target ? `Nộp ${collected}/${batch.target}` : "Gửi xử lý" : "Chưa có raw"}</Button></div>}
                       {!isSent && handoffChecks[batch.id] ? <div className="mt-3">{renderCollectionHandoffCheckCard(batch.id, handoffChecks[batch.id], true)}</div> : !isSent && handoffErrors[batch.id] ? <div className="mt-3 rounded-xl bg-rose-50 p-2 text-[0.68rem] font-bold text-rose-700 ring-1 ring-rose-100">{handoffErrors[batch.id]}</div> : null}
                     </div>;
                   })}</div>
@@ -2539,7 +2551,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
                 <p className="text-sm font-semibold text-slate-600">STT {selectedBatch.rangeStart ?? 1}{"→"}{selectedBatch.rangeEnd ?? selectedBatch.target} {"·"} {selectedBatch.target} bài {"·"} đã lưu {selectedBatchCollected}.</p>
                 <div className="flex flex-wrap gap-2">
                   <Button onClick={handleSyncCollection} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{"Tải lại tiến độ"}</Button>
-                  {selectedBatchStarted && !isCollectionManagerView ? <Button onClick={() => setConfirmSubmitBatchOpen(true)} disabled={isSubmittingBatch || !isBatchReadyToSubmit} className="h-9 px-3 text-xs">{isSubmittingBatch ? "Đang gửi..." : isBatchReadyToSubmit ? "Gửi batch con sang xử lý" : "Chưa đủ batch con"}</Button> : null}
+                  {selectedBatchStarted && !isCollectionManagerView ? <Button onClick={() => { setCollectionShortfallReason(""); setConfirmSubmitBatchOpen(true); void runHandoffCheck(selectedBatch.id, true, selectedBatchCollected < selectedBatch.target); }} disabled={isSubmittingBatch || !isBatchReadyToSubmit} className="h-9 px-3 text-xs">{isSubmittingBatch ? "Đang gửi..." : isBatchReadyToSubmit ? selectedBatchCollected < selectedBatch.target ? `Nộp ${selectedBatchCollected}/${selectedBatch.target} bài` : "Gửi batch con sang xử lý" : "Chưa có bài để nộp"}</Button> : null}
                 </div>
               </div>
               <div className="grid gap-2 rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-100">
@@ -2581,7 +2593,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
       {confirmSubmitBatchOpen ? <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/45 p-4 backdrop-blur-sm" role="dialog" aria-modal="true">
         <div className="w-full max-w-lg rounded-3xl bg-white p-5 shadow-2xl ring-1 ring-slate-200">
           <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-wide text-sky-600">{"Gửi sang xử lý"}</p><h3 className="mt-1 text-lg font-black text-slate-950">{"Gửi các bài đã lưu của batch này sang nhóm xử lý?"}</h3></div><Button onClick={() => setConfirmSubmitBatchOpen(false)} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{"Đóng"}</Button></div>
-          <div className="mt-4 grid gap-2 text-sm font-semibold text-slate-600"><div className="rounded-2xl bg-slate-50 p-3">{"Batch con: "}<b className="text-slate-950">{selectedBatch.id}</b></div><div className="grid gap-2 sm:grid-cols-3"><div className="rounded-2xl bg-slate-50 p-3">{"Đã lưu: "}<b className="text-slate-950">{selectedBatchCollected}/{selectedBatch.target}</b></div><div className="rounded-2xl bg-sky-50 p-3 text-sky-800">{"Sẽ gửi: "}<b className="text-sky-950">{selectedBatchCollected}</b></div><div className="rounded-2xl bg-emerald-50 p-3 text-emerald-800">{"Còn lại: "}<b className="text-emerald-950">{Math.max(0, selectedBatch.target - selectedBatchCollected)}</b></div></div><div className="rounded-2xl bg-slate-50 p-3">{"Chỉ batch đã qua kiểm tra bàn giao mới được gửi sang xử lý."}</div>{selectedBatchHandoffCheck ? renderCollectionHandoffCheckCard(selectedBatch.id, selectedBatchHandoffCheck, false) : <Button onClick={() => runHandoffCheck(selectedBatch.id)} disabled={checkingHandoffBatchId === selectedBatch.id} className="h-10 bg-white text-slate-800 ring-1 ring-slate-200 hover:bg-slate-50">{checkingHandoffBatchId === selectedBatch.id ? "Đang kiểm tra..." : "Kiểm tra bàn giao"}</Button>}<div className="rounded-2xl bg-emerald-50 p-3 text-emerald-800 ring-1 ring-emerald-100"><b className="text-emerald-950">{"Gửi và khóa batch con"}</b><span className="mt-1 block text-xs">{"Sau khi xác nhận, batch này chuyển sang nhóm Xử lý và không mở thu thập tiếp."}</span></div></div>
+          <div className="mt-4 grid gap-2 text-sm font-semibold text-slate-600"><div className="rounded-2xl bg-slate-50 p-3">{"Batch con: "}<b className="text-slate-950">{selectedBatch.id}</b></div><div className="grid gap-2 sm:grid-cols-3"><div className="rounded-2xl bg-slate-50 p-3">{"Đã lưu: "}<b className="text-slate-950">{selectedBatchCollected}/{selectedBatch.target}</b></div><div className="rounded-2xl bg-sky-50 p-3 text-sky-800">{"Sẽ gửi: "}<b className="text-sky-950">{selectedBatchCollected}</b></div><div className="rounded-2xl bg-emerald-50 p-3 text-emerald-800">{"Còn lại: "}<b className="text-emerald-950">{Math.max(0, selectedBatch.target - selectedBatchCollected)}</b></div></div>{selectedBatchCollected < selectedBatch.target ? <label className="grid gap-1 rounded-2xl bg-amber-50 p-3 text-xs font-black text-amber-900 ring-1 ring-amber-200">{"Lý do nộp thiếu"}<textarea value={collectionShortfallReason} onChange={(event) => setCollectionShortfallReason(event.target.value)} rows={3} placeholder="Ví dụ: Không tìm đủ bài hợp lệ đúng nguồn, tháng và category." className="resize-none rounded-xl border border-amber-200 bg-white p-3 text-sm font-semibold text-slate-700 outline-none focus:border-amber-400" /><span className="font-semibold text-amber-700">{"Batch sẽ được ghi nhận là đã gửi một phần và khóa thu thập."}</span></label> : null}<div className="rounded-2xl bg-slate-50 p-3">{"Chỉ các raw hiện có đã qua kiểm tra mới được gửi sang xử lý."}</div>{selectedBatchHandoffCheck ? renderCollectionHandoffCheckCard(selectedBatch.id, selectedBatchHandoffCheck, false) : <Button onClick={() => runHandoffCheck(selectedBatch.id, true, selectedBatchCollected < selectedBatch.target)} disabled={checkingHandoffBatchId === selectedBatch.id} className="h-10 bg-white text-slate-800 ring-1 ring-slate-200 hover:bg-slate-50">{checkingHandoffBatchId === selectedBatch.id ? "Đang kiểm tra..." : "Kiểm tra bàn giao"}</Button>}<div className="rounded-2xl bg-emerald-50 p-3 text-emerald-800 ring-1 ring-emerald-100"><b className="text-emerald-950">{"Gửi và khóa batch con"}</b><span className="mt-1 block text-xs">{"Sau khi xác nhận, số raw hiện có chuyển sang nhóm Xử lý và batch không mở thu thập tiếp."}</span></div></div>
           <div className="mt-4 flex flex-wrap justify-end gap-2"><Button onClick={() => setConfirmSubmitBatchOpen(false)} className="bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">{"Hủy"}</Button><Button onClick={handleSubmitBatch} disabled={isSubmittingBatch || selectedBatchCollected <= 0 || !selectedBatchHandoffCheck?.canHandoff}>{isSubmittingBatch ? "Đang gửi..." : "Gửi sang xử lý"}</Button></div>
         </div>
       </div> : null}

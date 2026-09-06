@@ -6,7 +6,8 @@ import { runCollectionHandoffCheck } from "@/lib/collection-handoff-check";
 
 const schema = z.object({
   batchId: z.string().min(1),
-  handoffType: z.enum(["PARTIAL", "FINAL"]).default("PARTIAL")
+  handoffType: z.enum(["PARTIAL", "FINAL"]).default("PARTIAL"),
+  shortfallReason: z.string().trim().max(500).optional().default("")
 });
 
 function getProfileCode(fullName: string | null, email: string | null) {
@@ -43,9 +44,9 @@ function migrationRequiredResponse() {
 }
 
 
-function appendBatchNote(note: string | null, submittedBy: string | null, rawCount: number, code: string, handoffType: string) {
+function appendBatchNote(note: string | null, submittedBy: string | null, rawCount: number, code: string, handoffType: string, shortfallReason: string) {
   const baseNote = (note ?? "").trim();
-  return [baseNote, submittedBy ? `submitted_by=${submittedBy}` : "", `submitted_at=${new Date().toISOString()}`, `submitted_raw_count=${rawCount}`, `processing_run=${code}`, `handoff_type=${handoffType}`].filter(Boolean).join(" | ");
+  return [baseNote, submittedBy ? `submitted_by=${submittedBy}` : "", `submitted_at=${new Date().toISOString()}`, `submitted_raw_count=${rawCount}`, `processing_run=${code}`, `handoff_type=${handoffType}`, shortfallReason ? `shortfall_reason=${shortfallReason.replaceAll("|", "/")}` : ""].filter(Boolean).join(" | ");
 }
 
 export async function POST(request: Request) {
@@ -69,13 +70,20 @@ export async function POST(request: Request) {
     return Response.json({ success: false, message: "Tài khoản này không phụ trách batch đang nộp." }, { status: 403 });
   }
 
-  const handoffCheck = await runCollectionHandoffCheck(parsed.data.batchId, { driveAudit: true });
+  const handoffCheck = await runCollectionHandoffCheck(parsed.data.batchId, { driveAudit: true, allowPartial: parsed.data.handoffType === "PARTIAL" });
   if (!handoffCheck.canHandoff) {
     return Response.json({
       success: false,
       message: "Batch chưa đủ điều kiện bàn giao sang xử lý.",
       handoffCheck
     }, { status: 400 });
+  }
+  const hasShortfall = handoffCheck.target > 0 && handoffCheck.rawCount < handoffCheck.target;
+  if (hasShortfall && parsed.data.handoffType !== "PARTIAL") {
+    return Response.json({ success: false, message: "Batch chưa đủ raw; hãy chọn nộp số hiện có." }, { status: 400 });
+  }
+  if (hasShortfall && parsed.data.shortfallReason.length < 5) {
+    return Response.json({ success: false, message: "Cần ghi lý do vì sao không thu thập đủ số lượng." }, { status: 400 });
   }
 
   const { data: rawRows, error: rawError } = await supabaseAdmin!
@@ -164,7 +172,7 @@ export async function POST(request: Request) {
       submitted_by: auth.profile.id,
       submitted_at: new Date().toISOString(),
       started_by: auth.profile.id,
-      run_note: `collection_batch=${parsed.data.batchId} | snapshot=${snapshot.snapshot_name}`
+      run_note: `collection_batch=${parsed.data.batchId} | snapshot=${snapshot.snapshot_name}${parsed.data.shortfallReason ? ` | shortfall_reason=${parsed.data.shortfallReason.replaceAll("|", "/")}` : ""}`
     })
     .select("id, run_code")
     .single();
@@ -182,7 +190,7 @@ export async function POST(request: Request) {
 
   const submittedTotal = submittedRawIds.size + rawIds.length;
   const nextStatus = parsed.data.handoffType === "FINAL" || submittedTotal >= batch.target_count ? "READY_FOR_PROCESSING" : "PARTIAL_PROCESSING";
-  const batchNote = appendBatchNote(batch.batch_note, profileCode, rawIds.length, nextRunCode, parsed.data.handoffType);
+  const batchNote = appendBatchNote(batch.batch_note, profileCode, rawIds.length, nextRunCode, parsed.data.handoffType, parsed.data.shortfallReason);
   const { error: updateError } = await supabaseAdmin!
     .from("collection_batches")
     .update({ status: nextStatus, batch_note: batchNote, updated_at: new Date().toISOString() })
