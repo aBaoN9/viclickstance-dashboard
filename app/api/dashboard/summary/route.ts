@@ -304,7 +304,178 @@ async function buildDashboardSummary(requestedScope: string) {
   };
 }
 
-const loadCachedDashboardSummary = unstable_cache(buildDashboardSummary, ["dashboard-summary-v2"], { revalidate: 45 });
+type RpcSummary = Record<string, any>;
+
+function numeric(value: unknown) {
+  return Number(value ?? 0);
+}
+
+function rpcDistribution(items: Row[], total: number) {
+  return items.map((item, index) => ({
+    name: item.name === "Unknown" ? "Chưa rõ" : String(item.name ?? "Chưa rõ"),
+    value: numeric(item.value),
+    percent: total ? `${Math.round((numeric(item.value) / total) * 1000) / 10}%` : "0%",
+    color: colors[index % colors.length]
+  }));
+}
+
+function formatRpcSummary(data: RpcSummary) {
+  const rpcCounts = data.counts ?? {};
+  const counts = {
+    target: numeric(rpcCounts.target),
+    projectBatches: numeric(rpcCounts.project_batches),
+    collectionBatches: numeric(rpcCounts.collection_batches),
+    rawArticles: numeric(rpcCounts.raw_articles),
+    eligibleRawArticles: numeric(rpcCounts.eligible_raw_articles),
+    excludedRawArticles: numeric(rpcCounts.excluded_raw_articles),
+    driveSuccess: numeric(rpcCounts.drive_success),
+    processingRuns: numeric(rpcCounts.processing_runs),
+    processedSamples: numeric(rpcCounts.processed_samples),
+    validProcessedSamples: numeric(rpcCounts.valid_processed_samples),
+    annotationAssignments: numeric(rpcCounts.annotation_assignments),
+    annotationSubmissions: numeric(rpcCounts.annotation_submissions),
+    annotatedSamples: numeric(rpcCounts.annotated_samples),
+    annotationTarget: numeric(rpcCounts.annotation_target),
+    qcReviews: numeric(rpcCounts.qc_reviews),
+    conflicts: numeric(rpcCounts.conflicts),
+    resolvedConflicts: numeric(rpcCounts.resolved_conflicts),
+    finalDatasetRecords: numeric(rpcCounts.final_dataset_records),
+    stageAssignments: numeric(rpcCounts.stage_assignments)
+  };
+  const selectedBatch = data.selectedBatch;
+  const batch = selectedBatch ? {
+    id: selectedBatch.id,
+    code: selectedBatch.project_batch_code,
+    title: selectedBatch.batch_title,
+    target: numeric(selectedBatch.target_count),
+    sourceCount: selectedBatch.source_ids?.length ?? 0,
+    categoryCount: selectedBatch.category_codes?.length ?? 0,
+    monthStart: selectedBatch.month_start,
+    monthEnd: selectedBatch.month_end,
+    deadline: selectedBatch.deadline,
+    status: selectedBatch.status,
+    createdAt: selectedBatch.created_at
+  } : null;
+  const roles = data.roles ?? {
+    collection: { total: 0, active: 0 },
+    processing: { total: 0, active: 0 },
+    annotation: { total: 0, active: 0 }
+  };
+  const imageValid = numeric(data.imageQuality?.valid);
+  const imageTotal = numeric(data.imageQuality?.total);
+  const labelRows = (data.labelDistribution ?? [])
+    .map((item: Row) => ({
+      name: numeric(item.label) === 1 ? "Clickbait" : "Không clickbait",
+      value: numeric(item.value),
+      color: numeric(item.label) === 1 ? colors[0] : colors[1]
+    }))
+    .filter((item: Row) => item.value > 0)
+    .map((item: Row) => ({
+      ...item,
+      percent: counts.annotationSubmissions ? `${Math.round((item.value / counts.annotationSubmissions) * 1000) / 10}%` : "0%"
+    }));
+  const pipelineValues = [
+    numeric(data.sourceCount) >= DATASET_CONFIG.sourceCount && numeric(data.categoryCount) >= DATASET_CONFIG.categoryCount ? 100 : 0,
+    percent(counts.eligibleRawArticles, counts.target),
+    percent(counts.validProcessedSamples, counts.eligibleRawArticles),
+    percent(counts.annotationSubmissions, counts.annotationTarget),
+    percent(counts.qcReviews, counts.validProcessedSamples),
+    percent(counts.resolvedConflicts, counts.conflicts),
+    percent(counts.finalDatasetRecords, counts.validProcessedSamples),
+    data.overall && numeric(data.exportCount) > 0 ? 100 : 0
+  ];
+
+  return {
+    success: true,
+    generatedAt: new Date().toISOString(),
+    health: "connected",
+    errors: [] as string[],
+    latestBatchId: data.latestBatchId ?? null,
+    batchOptions: data.batchOptions ?? [],
+    roles,
+    scope: {
+      key: data.overall ? "overall" : selectedBatch?.id ?? "latest",
+      kind: data.overall ? "overall" : "batch",
+      label: data.overall ? "Toàn dự án" : selectedBatch?.project_batch_code ?? "Batch mới nhất",
+      batch,
+      counts,
+      coverage: percent(counts.eligibleRawArticles, counts.target),
+      roleProgress: [
+        {
+          role: "COLLECTION_MEMBER",
+          label: "Role 1 · Thu thập",
+          members: numeric(roles.collection?.total),
+          activeMembers: numeric(roles.collection?.active),
+          done: counts.eligibleRawArticles,
+          target: counts.target,
+          note: `${counts.rawArticles} raw đã lưu · ${counts.excludedRawArticles} raw bị loại trừ`
+        },
+        {
+          role: "PROCESSING_MEMBER",
+          label: "Role 2 · Xử lý",
+          members: numeric(roles.processing?.total),
+          activeMembers: numeric(roles.processing?.active),
+          done: counts.processedSamples,
+          target: counts.eligibleRawArticles,
+          note: `${counts.processingRuns} run · ${counts.validProcessedSamples} mẫu VALID`
+        },
+        {
+          role: "ANNOTATION_MEMBER",
+          label: "Role 3 · Gán nhãn",
+          members: numeric(roles.annotation?.total),
+          activeMembers: numeric(roles.annotation?.active),
+          done: counts.annotationSubmissions,
+          target: counts.annotationTarget,
+          note: `${counts.annotatedSamples} mẫu đã có nhãn · chính sách 2–3 annotator/mẫu`
+        }
+      ],
+      distributions: {
+        sources: rpcDistribution(data.sourceDistribution ?? [], counts.eligibleRawArticles),
+        categories: rpcDistribution(data.categoryDistribution ?? [], counts.eligibleRawArticles),
+        labels: labelRows
+      },
+      imageQuality: {
+        valid: imageValid,
+        total: imageTotal,
+        percent: imageTotal ? Math.round((imageValid / imageTotal) * 1000) / 10 : 0
+      },
+      driveAudit: data.driveAudit ?? {},
+      recentSamples: (data.recentSamples ?? []).map((sample: Row) => ({
+        id: sample.sample_id,
+        rawId: sample.raw_id,
+        title: sample.headline_annotation,
+        source: sample.source_name,
+        category: sample.project_category,
+        status: sample.overall_status,
+        time: sample.created_at
+      })),
+      collectionBatches: data.collectionBatches ?? [],
+      pipeline: WORKFLOW.map((name, index) => ({
+        name,
+        value: pipelineValues[index] ?? 0,
+        status: pipelineValues[index] >= 100 ? "done" : pipelineValues[index] > 0 ? "active" : "todo"
+      }))
+    }
+  };
+}
+
+async function buildRpcDashboardSummary(requestedScope: string) {
+  const { data, error } = await supabaseAdmin!.rpc("viclick_dashboard_summary", { p_scope: requestedScope });
+  if (error) throw new Error(`Dashboard RPC: ${error.message}`);
+  return formatRpcSummary((data ?? {}) as RpcSummary);
+}
+
+const inFlightSummaries = new Map<string, Promise<any>>();
+
+function singleFlightSummary<T>(key: string, loader: () => Promise<T>) {
+  const active = inFlightSummaries.get(key);
+  if (active) return active as Promise<T>;
+  const request = loader().finally(() => inFlightSummaries.delete(key));
+  inFlightSummaries.set(key, request);
+  return request;
+}
+
+const loadCachedDashboardSummary = unstable_cache(buildRpcDashboardSummary, ["dashboard-summary-v3"], { revalidate: 45 });
 
 export async function GET(request: Request) {
   const auth = await requireApiProfile(request);
@@ -313,9 +484,29 @@ export async function GET(request: Request) {
   const requestedScope = url.searchParams.get("scope") ?? "latest";
   const forceRefresh = url.searchParams.get("refresh") === "1";
   try {
-    const payload = forceRefresh ? await buildDashboardSummary(requestedScope) : await loadCachedDashboardSummary(requestedScope);
-    return Response.json(payload, { headers: { "X-ViClickStance-Cache": forceRefresh ? "bypass" : "45s" } });
+    const requestKey = `${forceRefresh ? "fresh" : "cached"}:${requestedScope}`;
+    const payload = await singleFlightSummary(requestKey, () => forceRefresh
+      ? buildRpcDashboardSummary(requestedScope)
+      : loadCachedDashboardSummary(requestedScope));
+    return Response.json(payload, {
+      headers: {
+        "X-ViClickStance-Cache": forceRefresh ? "bypass" : "45s",
+        "X-ViClickStance-Aggregation": "supabase-rpc"
+      }
+    });
   } catch (error) {
-    return Response.json({ success: false, message: error instanceof Error ? error.message : "Dashboard load failed." }, { status: 500 });
+    try {
+      const fallback = await singleFlightSummary(`legacy:${requestedScope}`, () => buildDashboardSummary(requestedScope));
+      fallback.health = "needs_attention";
+      fallback.errors = [...fallback.errors, error instanceof Error ? error.message : "Dashboard RPC failed."];
+      return Response.json(fallback, {
+        headers: {
+          "X-ViClickStance-Cache": "fallback",
+          "X-ViClickStance-Aggregation": "legacy"
+        }
+      });
+    } catch (fallbackError) {
+      return Response.json({ success: false, message: fallbackError instanceof Error ? fallbackError.message : "Dashboard load failed." }, { status: 500 });
+    }
   }
 }
