@@ -450,6 +450,7 @@ async function fetchArticleSnapshot(url: string): Promise<ArticleSnapshot> {
   const articleFetchTimeoutMs = Math.max(Number(process.env.ARTICLE_FETCH_TIMEOUT_MS || 0) || 15000, 15000);
   const page = await fetchArticlePage(url, {
     timeoutMs: articleFetchTimeoutMs,
+    maxAttempts: 3,
     userAgent: "Mozilla/5.0 (compatible; ViClickStanceAIExtract/0.1; +data-collection)"
   });
   return { ...page, text: htmlToReadableText(page.html), metadata: extractHtmlMetadata(page.html) };

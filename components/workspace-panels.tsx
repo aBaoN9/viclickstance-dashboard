@@ -2500,7 +2500,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
             {!isCollectionManagerView && selectedBatchCanBrowse && collectionView === "info" ? <div className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100">
               <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-wide text-sky-600">{"Thông tin cố định"}</p><p className="mt-1 text-xs font-semibold text-slate-500">{"Các giá trị này khóa theo batch, không xóa khi xóa form."}</p></div><Badge className="bg-emerald-50 text-emerald-700">Supabase</Badge></div>
               <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5"><CollectionMetric label="source_id" value={batchSource ? `${selectedBatch.sourceId} · ${batchSource.name}` : selectedBatch.sourceId} note={batchSource?.domain ?? "Registry SRC01–SRC12"} /><CollectionMetric label="month" value={selectedBatch.month} note={"Tháng xuất bản"} /><CollectionMetric label="category" value={selectedBatch.category} note={batchCategory?.name ?? "Category chuẩn"} /><CollectionMetric label="target" value={`${selectedBatch.target} bài`} note={`STT ${selectedBatch.rangeStart ?? 1}–${selectedBatch.rangeEnd ?? selectedBatch.target}`} /><CollectionMetric label="collector_id" value={selectedBatch.assignee} note={selectedBatch.id} /></div>
-              {selectedBatchGuideBlocked ? <div className="rounded-xl bg-amber-50 p-3 text-xs font-bold text-amber-800 ring-1 ring-amber-200"><span className="block">{batchSource?.isActive === false ? "Nguồn đang tạm dừng theo quyết định PM." : "Batch đang tạm khóa để sửa danh mục nguồn theo guide."}</span><span className="mt-1 block font-semibold">{batchSource?.isActive === false ? "Không thu thập thêm ở nguồn này; dữ liệu cũ vẫn được giữ nguyên và PM vẫn có thể xem." : <>Supabase đang ghi {batchSource?.name ?? selectedBatch.sourceId} ({batchSource?.domain ?? "--"}); guide yêu cầu {batchSource?.expectedName ?? selectedBatch.sourceId} ({batchSource?.expectedDomain ?? "--"}). Không xóa dữ liệu đã lưu.</>}</span></div> : batchSource ? <div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`https://${batchSource.domain}`, "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"><ExternalLink className="mr-1 h-3.5 w-3.5" />Mở nguồn</Button><Button onClick={() => window.open(sourceArticleSearchUrl(batchSource.domain, selectedBatch.month, batchCategory?.name ?? selectedBatch.category), "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50"><Globe2 className="mr-1 h-3.5 w-3.5" />Tìm bài đúng tháng/category</Button></div> : null}
+              {selectedBatchGuideBlocked ? <div className="rounded-xl bg-amber-50 p-3 text-xs font-bold text-amber-800 ring-1 ring-amber-200"><span className="block">{batchSource?.isActive === false ? "Nguồn đang tạm dừng theo quyết định PM." : "Batch đang tạm khóa để sửa danh mục nguồn theo guide."}</span><span className="mt-1 block font-semibold">{batchSource?.isActive === false ? "Không thu thập thêm ở nguồn này; dữ liệu cũ vẫn được giữ nguyên và PM vẫn có thể xem." : <>Supabase đang ghi {batchSource?.name ?? selectedBatch.sourceId} ({batchSource?.domain ?? "--"}); guide yêu cầu {batchSource?.expectedName ?? selectedBatch.sourceId} ({batchSource?.expectedDomain ?? "--"}). Không xóa dữ liệu đã lưu.</>}</span></div> : batchSource ? <div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`https://${batchSource.domain}`, "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"><ExternalLink className="mr-1 h-3.5 w-3.5" />Mở nguồn</Button>{sourceCategoryBrowseUrl(selectedBatch.sourceId, selectedBatch.category) ? <Button onClick={() => window.open(sourceCategoryBrowseUrl(selectedBatch.sourceId, selectedBatch.category), "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50"><ExternalLink className="mr-1 h-3.5 w-3.5" />Mở đúng chuyên mục</Button> : null}<Button onClick={() => window.open(sourceArticleSearchUrl(batchSource.domain, selectedBatch.month, batchCategory?.name ?? selectedBatch.category), "_blank", "noopener,noreferrer")} className="h-9 bg-white px-3 text-xs text-sky-700 ring-1 ring-sky-200 hover:bg-sky-50"><Globe2 className="mr-1 h-3.5 w-3.5" />Tìm bài đúng tháng/category</Button></div> : null}
               <div className="grid gap-2 rounded-xl bg-slate-50 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-500"><span>{"Đã lưu"} {selectedBatchCollected}/{selectedBatch.target}</span><span>{selectedBatchSent ? "Đã gửi xử lý" : <> {"Còn"} {selectedBatchRemaining} {"bài"}</>}</span></div><Progress value={selectedBatchProgress} className="h-2" indicatorClassName={selectedBatchSent ? "bg-emerald-500" : selectedBatchProgress >= 100 ? "bg-emerald-500" : "bg-sky-500"} /></div>{selectedBatchSent ? <Badge className="bg-emerald-600 px-4 py-2 text-white">{"Đã gửi sang xử lý"}</Badge> : <Button onClick={handleBeginCollection} disabled={selectedBatchGuideBlocked} className="h-9 px-4 text-xs">{selectedBatchGuideBlocked ? "Batch đang tạm khóa" : "Bắt đầu thu thập"}</Button>}</div>
             </div> : null}
 
@@ -4609,6 +4609,26 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
 
 function ManagerMetric({ label, value, note }: { label: string; value: string; note: string }) {
   return <div><p className="text-xs font-black uppercase tracking-wide text-slate-500">{label}</p><b className="mt-1 block text-xl text-slate-950">{value}</b><span className="text-xs font-semibold text-slate-500">{note}</span></div>;
+}
+
+const sourceCategoryPaths: Record<string, Record<string, string>> = {
+  SRC12: {
+    NEWS_SOCIETY: "thoi-su",
+    WORLD: "the-gioi",
+    BUSINESS: "kinh-doanh",
+    LAW: "phap-luat",
+    EDUCATION: "giao-duc",
+    HEALTH: "suc-khoe",
+    TECH_SCIENCE: "cong-nghe",
+    SPORTS: "the-thao",
+    ENTERTAINMENT: "van-hoa-giai-tri",
+    LIFESTYLE: "gia-dinh-hon-nhan"
+  }
+};
+
+function sourceCategoryBrowseUrl(sourceId: string, projectCategory: string) {
+  const path = sourceCategoryPaths[sourceId]?.[projectCategory];
+  return path ? `https://laodong.vn/${path}` : "";
 }
 
 function ManagerFilter({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string) => void; children: ReactNode }) {
