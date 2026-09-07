@@ -406,7 +406,11 @@ function validateSubmission(payload: z.infer<typeof annotationPayloadSchema>, he
 }
 
 async function scheduleAnnotationDriveSync(assignmentId: string, parentRequestId: string) {
-  await enqueueRetryJob({ jobType: "ANNOTATION_DRIVE", entityId: assignmentId, payload: { assignmentId } });
+  const retryJob = await enqueueRetryJob({ jobType: "ANNOTATION_DRIVE", entityId: assignmentId, payload: { assignmentId } });
+  if (!retryJob) {
+    await logOperationalEvent({ requestId: `${parentRequestId}:queue`, severity: "ERROR", area: "DRIVE", action: "ANNOTATION_SYNC_QUEUE", status: "FAILED", message: "Không tạo được hàng chờ đồng bộ Drive cho assignment.", details: { assignmentId } });
+    return;
+  }
   after(async () => {
     try {
       await processRetryJobs(3);

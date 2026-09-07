@@ -521,14 +521,19 @@ export async function POST(request: Request) {
     if (driveStatusWarning) driveWarning = driveWarning ? `${driveWarning} ${driveStatusWarning}` : driveStatusWarning;
 
     if (driveStatus !== "SUCCESS") {
-      await enqueueRetryJob({ jobType: "COLLECTION_RAW_DRIVE", entityId: rawId, payload: { rawId, batchId: selectedBatch.id }, error: driveWarning });
-      after(async () => {
-        try {
-          await processRetryJobs(2);
-        } catch (retryError) {
-          await logOperationalEvent({ requestId: `${requestId}:drive`, severity: "WARNING", area: "DRIVE", action: "COLLECTION_SYNC_DISPATCH", status: "RETRY_QUEUED", message: errorMessage(retryError, "Chưa chạy được worker đồng bộ Drive."), rawId, batchId: selectedBatch.id });
-        }
-      });
+      const retryJob = await enqueueRetryJob({ jobType: "COLLECTION_RAW_DRIVE", entityId: rawId, payload: { rawId, batchId: selectedBatch.id }, error: driveWarning });
+      if (!retryJob) {
+        driveWarning = `${driveWarning} Hàng retry chưa tạo được; hãy báo PM kèm mã lỗi.`.trim();
+        await logOperationalEvent({ requestId: `${requestId}:queue`, severity: "ERROR", area: "DRIVE", action: "COLLECTION_SYNC_QUEUE", status: "FAILED", message: "Không tạo được hàng chờ đồng bộ Drive cho raw.", rawId, batchId: selectedBatch.id });
+      } else {
+        after(async () => {
+          try {
+            await processRetryJobs(2);
+          } catch (retryError) {
+            await logOperationalEvent({ requestId: `${requestId}:drive`, severity: "WARNING", area: "DRIVE", action: "COLLECTION_SYNC_DISPATCH", status: "RETRY_QUEUED", message: errorMessage(retryError, "Chưa chạy được worker đồng bộ Drive."), rawId, batchId: selectedBatch.id });
+          }
+        });
+      }
     }
     await logOperationalEvent({
       requestId,

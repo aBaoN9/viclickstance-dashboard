@@ -1,5 +1,6 @@
 node_modules/
 .next/
+.next_*/
 .vercel/
 
 .env
@@ -24,3 +25,4 @@ _migration_audit/
 *.webp
 
 supabase/seeded-auth-accounts.local.json
+supabase/.temp/

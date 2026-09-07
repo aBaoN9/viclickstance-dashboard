@@ -85,6 +85,10 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
 
   function exportCsv() {
     if (!health) return;
+    const snapshotRows = health.dailySnapshots.map((snapshot) => {
+      const counts = snapshot.metrics?.counts && typeof snapshot.metrics.counts === "object" ? snapshot.metrics.counts as Record<string, unknown> : {};
+      return [snapshot.snapshot_date, snapshot.generated_at, counts.target, counts.raw_articles, counts.valid_processed_samples, counts.annotation_submissions, counts.annotation_target, counts.qc_reviews, counts.final_dataset_records];
+    });
     const rows = [
       ["generated_at", health.generatedAt],
       ["overall_status", health.overallStatus],
@@ -93,6 +97,9 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
       ["service", "status", "detail"],
       ...health.services.map((service) => [service.label, service.status, service.detail]),
       [],
+      ["snapshot_date", "generated_at", "target", "raw_articles", "valid_processed_samples", "annotation_submissions", "annotation_target", "qc_reviews", "final_dataset_records"],
+      ...snapshotRows,
+      [],
       ["request_id", "severity", "area", "action", "status", "member", "entity", "duration_ms", "created_at", "message"],
       ...health.events.map((event) => [event.request_id, event.severity, event.area, event.action, event.status, event.member_code, event.raw_id || event.sample_id || event.batch_id, event.duration_ms, event.created_at, event.message])
     ];
@@ -100,7 +107,7 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `ViClickStance_Health_${health.generatedAt.slice(0, 10)}.csv`;
+    anchor.download = `ViClickStance_Operations_${health.generatedAt.slice(0, 10)}.csv`;
     anchor.click();
     URL.revokeObjectURL(url);
   }
