@@ -75,14 +75,6 @@ const postSchema = z.discriminatedUnion("action", [
 
 type AnnotationActingProfile = { id: string; full_name: string | null };
 
-function dateKey() {
-  return new Date().toISOString().slice(0, 10).replaceAll("-", "");
-}
-
-function annotationBatchId() {
-  return `ANN_RANDOM_${dateKey()}`;
-}
-
 function sampleHash(sampleId: string) {
   let hash = 2166136261;
   for (const char of sampleId) {
@@ -94,10 +86,6 @@ function sampleHash(sampleId: string) {
 
 function requiredAnnotators(sampleId: string) {
   return sampleHash(sampleId) % 5 === 0 ? 3 : 2;
-}
-
-function shuffle<T>(items: T[]) {
-  return [...items].sort(() => Math.random() - 0.5);
 }
 
 function codeFromProfileName(name: string | null) {
@@ -342,85 +330,27 @@ async function annotationStats(profileId: string, isManagerView: boolean) {
   };
 }
 
+type AtomicClaimResult = {
+  success?: boolean;
+  assignment_id?: string;
+  message?: string;
+};
+
 async function claimRandomAssignment(profileId: string, profileName: string | null) {
-  const { data: readyRows, error: readyError } = await supabaseAdmin!
-    .from("processed_samples")
-    .select("sample_id, headline_annotation")
-    .eq("overall_status", "VALID")
-    .order("created_at", { ascending: false })
-    .limit(1000);
-  if (readyError) throw new Error(readyError.message);
-  const readySamples = (readyRows ?? []) as ProcessedSample[];
-  if (!readySamples.length) throw new Error("Chưa có mẫu VALID trong annotation-ready pool.");
-
-  const sampleIds = readySamples.map((sample) => sample.sample_id);
-  const { data: existingRows, error: existingError } = await supabaseAdmin!
-    .from("annotation_assignments")
-    .select("id, sample_id, annotator_id, status")
-    .in("sample_id", sampleIds);
-  if (existingError) throw new Error(existingError.message);
-
-  const existing = (existingRows ?? []) as Array<{ id: string; sample_id: string; annotator_id: string | null; status: string }>;
-  const ownOpen = existing.find((item) => item.annotator_id === profileId && item.status !== "SUBMITTED" && item.status !== "REVIEWED");
-  if (ownOpen) return ownOpen.id;
-
-  const bySample = new Map<string, typeof existing>();
-  for (const item of existing) {
-    const list = bySample.get(item.sample_id) ?? [];
-    list.push(item);
-    bySample.set(item.sample_id, list);
-  }
-
-  const candidates = shuffle(readySamples).filter((sample) => {
-    const sampleAssignments = bySample.get(sample.sample_id) ?? [];
-    const alreadyAssignedToMe = sampleAssignments.some((item) => item.annotator_id === profileId);
-    return !alreadyAssignedToMe && sampleAssignments.length < requiredAnnotators(sample.sample_id);
-  }).sort((left, right) => {
-    const leftCount = bySample.get(left.sample_id)?.length ?? 0;
-    const rightCount = bySample.get(right.sample_id)?.length ?? 0;
-    return rightCount - leftCount;
+  const { data, error } = await supabaseAdmin!.rpc("viclick_claim_random_annotation", {
+    p_profile_id: profileId,
+    p_profile_name: profileName
   });
-  if (!candidates.length) throw new Error("Hiện chưa còn mẫu ngẫu nhiên cần thêm annotator.");
 
-  const batchId = annotationBatchId();
-  await supabaseAdmin!.from("annotation_batches").upsert({
-    annotation_batch_id: batchId,
-    batch_status: "ASSIGNED",
-    created_by: profileId,
-    updated_at: new Date().toISOString()
-  }, { onConflict: "annotation_batch_id" });
-
-  const annotatorCode = codeFromProfileName(profileName) ?? "Axx";
-  for (const picked of candidates.slice(0, 25)) {
-    const required = requiredAnnotators(picked.sample_id);
-    const { data: assignment, error } = await supabaseAdmin!
-      .from("annotation_assignments")
-      .insert({
-        annotation_batch_id: batchId,
-        sample_id: picked.sample_id,
-        annotator_id: profileId,
-        status: "IN_PROGRESS",
-        assignment_note: `random_claim=${annotatorCode}; required_annotators=${required}`
-      })
-      .select("id")
-      .single();
-    if (error) {
-      if (error.code === "23505") continue;
-      throw new Error(error.message);
-    }
-
-    const { data: latestAssignments, error: latestError } = await supabaseAdmin!
-      .from("annotation_assignments")
-      .select("id, assigned_at")
-      .eq("sample_id", picked.sample_id)
-      .order("assigned_at", { ascending: true })
-      .order("id", { ascending: true });
-    if (latestError) throw new Error(latestError.message);
-    const acceptedIds = (latestAssignments ?? []).slice(0, required).map((item) => item.id);
-    if (acceptedIds.includes(assignment.id)) return assignment.id as string;
-    await supabaseAdmin!.from("annotation_assignments").delete().eq("id", assignment.id);
+  if (error) {
+    throw new Error(error.message);
   }
-  throw new Error("Mẫu random vừa được người khác nhận trước. Bấm lấy mẫu lại giúp mình nha.");
+
+  const result = (data ?? {}) as AtomicClaimResult;
+  if (!result.success || !result.assignment_id) {
+    throw new Error(result.message || "Không tìm được mẫu ngẫu nhiên phù hợp.");
+  }
+  return result.assignment_id;
 }
 
 async function assertAssignmentAccess(assignmentId: string, sampleId: string, profileId: string, isManagerView: boolean) {

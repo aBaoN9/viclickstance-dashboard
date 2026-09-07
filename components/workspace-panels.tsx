@@ -4370,23 +4370,28 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
   async function loadAnnotationAssignments(nextSelectedId?: string, preferOpen = false) {
     if (!accessToken) return;
     setIsAnnotationLoading(true);
-    const endpoint = "/api/annotation/assignments" + (annotationActingMemberCode ? "?actingMemberCode=" + encodeURIComponent(annotationActingMemberCode) : "");
-    const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + accessToken }, cache: "no-store" });
-    const payload = await response.json().catch(() => ({}));
-    setIsAnnotationLoading(false);
-    if (!response.ok || !payload?.success) {
-      setAnnotationMessage(payload?.message || "Không tải được dữ liệu gán nhãn.");
-      return;
+    try {
+      const endpoint = "/api/annotation/assignments" + (annotationActingMemberCode ? "?actingMemberCode=" + encodeURIComponent(annotationActingMemberCode) : "");
+      const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + accessToken }, cache: "no-store" });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.success) {
+        setAnnotationMessage(payload?.message || "Không tải được dữ liệu gán nhãn.");
+        return;
+      }
+      const assignments = (payload.assignments ?? []) as AnnotationAssignment[];
+      setAnnotationAssignments(assignments);
+      setManagerOverview((payload.managerOverview ?? null) as ManagerOverview | null);
+      setAnnotationStats(payload.stats ?? { readySamples: 0, assignments: 0, submitted: 0, notStarted: 0, inProgress: 0, reviewQueue: 0 });
+      setAnnotationDrafts(Object.fromEntries(assignments.map((assignment) => [assignment.id, draftFromAssignment(assignment)])));
+      const preferred = preferOpen ? "" : nextSelectedId || selectedAnnotationId;
+      const nextSelected = assignments.find((assignment) => assignment.id === preferred)?.id ?? assignments.find((assignment) => assignment.status !== "SUBMITTED" && assignment.status !== "REVIEWED")?.id ?? assignments[0]?.id ?? "";
+      setSelectedAnnotationId(nextSelected);
+      setAnnotationMessage(isManagerView ? "Đã tải toàn bộ dữ liệu điều phối Role 3." : assignments.length ? "Dữ liệu gán nhãn đã sẵn sàng." : "Chưa có mẫu gán nhãn. Bấm lấy mẫu random khi đã có mẫu VALID.");
+    } catch {
+      setAnnotationMessage("Kết nối bị gián đoạn khi tải hàng mẫu. Bấm làm mới để thử lại.");
+    } finally {
+      setIsAnnotationLoading(false);
     }
-    const assignments = (payload.assignments ?? []) as AnnotationAssignment[];
-    setAnnotationAssignments(assignments);
-    setManagerOverview((payload.managerOverview ?? null) as ManagerOverview | null);
-    setAnnotationStats(payload.stats ?? { readySamples: 0, assignments: 0, submitted: 0, notStarted: 0, inProgress: 0, reviewQueue: 0 });
-    setAnnotationDrafts(Object.fromEntries(assignments.map((assignment) => [assignment.id, draftFromAssignment(assignment)])));
-    const preferred = preferOpen ? "" : nextSelectedId || selectedAnnotationId;
-    const nextSelected = assignments.find((assignment) => assignment.id === preferred)?.id ?? assignments.find((assignment) => assignment.status !== "SUBMITTED" && assignment.status !== "REVIEWED")?.id ?? assignments[0]?.id ?? "";
-    setSelectedAnnotationId(nextSelected);
-    setAnnotationMessage(isManagerView ? "Đã tải toàn bộ dữ liệu điều phối Role 3." : assignments.length ? "Dữ liệu gán nhãn đã sẵn sàng." : "Chưa có mẫu gán nhãn. Bấm lấy mẫu random khi đã có mẫu VALID.");
   }
 
   useEffect(() => {
@@ -4412,14 +4417,33 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
   async function handleClaimRandom() {
     if (!accessToken) return;
     setIsAnnotationSaving(true);
-    const response = await fetch("/api/annotation/assignments", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken }, body: JSON.stringify({ action: "claim-random", ...(annotationActingMemberCode ? { actingMemberCode: annotationActingMemberCode } : {}) }) });
-    const payload = await response.json().catch(() => ({}));
-    setIsAnnotationSaving(false);
-    if (!response.ok || !payload?.success) { setAnnotationMessage(payload?.message || "Không lấy được mẫu random."); return; }
-    setAnnotationMessage(payload.message || "Đã lấy mẫu random.");
-    setLastSubmittedAnnotationId("");
-    await loadAnnotationAssignments(payload.assignmentId);
-    setAnnotationTab("label");
+    setAnnotationMessage("Hệ thống đang tìm mẫu phù hợp...");
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 20_000);
+    try {
+      const response = await fetch("/api/annotation/assignments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken },
+        body: JSON.stringify({ action: "claim-random", ...(annotationActingMemberCode ? { actingMemberCode: annotationActingMemberCode } : {}) }),
+        signal: controller.signal
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.success) {
+        setAnnotationMessage(payload?.message || "Không lấy được mẫu random. Bấm thử lại một lần giúp mình nha.");
+        return;
+      }
+      setAnnotationMessage(payload.message || "Đã lấy mẫu random.");
+      setLastSubmittedAnnotationId("");
+      await loadAnnotationAssignments(payload.assignmentId);
+      setAnnotationTab("label");
+    } catch (error) {
+      setAnnotationMessage(error instanceof DOMException && error.name === "AbortError"
+        ? "Lấy mẫu quá 20 giây nên hệ thống đã dừng chờ. Bấm thử lại một lần giúp mình nha."
+        : "Kết nối bị gián đoạn khi lấy mẫu. Không có mẫu nào bị mất; bấm thử lại một lần giúp mình nha.");
+    } finally {
+      window.clearTimeout(timeout);
+      setIsAnnotationSaving(false);
+    }
   }
 
   async function handleSaveAnnotation(action: "save-draft" | "submit") {
