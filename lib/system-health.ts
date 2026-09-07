@@ -8,6 +8,52 @@ type DashboardSummary = {
   counts?: Record<string, number>;
 };
 
+type OperationalEvent = {
+  id: string;
+  request_id: string;
+  severity: "INFO" | "WARNING" | "ERROR";
+  area: string;
+  action: string;
+  status: string;
+  message: string;
+  member_code: string | null;
+  batch_id: string | null;
+  raw_id: string | null;
+  sample_id: string | null;
+  duration_ms: number | null;
+  details: Record<string, unknown> | null;
+  created_at: string;
+};
+
+type ResolvedOperationalEvent = OperationalEvent & {
+  resolved_at: string;
+  resolved_by_request_id: string | null;
+};
+
+const SUCCESS_STATUSES = ["SUCCESS", "COMPLETED", "SUPERSEDED"];
+
+function detailString(details: Record<string, unknown> | null, keys: string[]) {
+  for (const key of keys) {
+    const value = details?.[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+function eventEntityId(event: OperationalEvent) {
+  return event.raw_id
+    || event.sample_id
+    || event.batch_id
+    || detailString(event.details, ["rawId", "sampleId", "batchId", "assignmentId", "entityId"])
+    || "";
+}
+
+function eventResolutionKey(event: OperationalEvent) {
+  const entityId = eventEntityId(event);
+  const memberCode = entityId || !["REPORT", "SYSTEM"].includes(event.area) ? event.member_code ?? "" : "";
+  return [event.area, event.action, memberCode, entityId].join("::");
+}
+
 export function vietnamDateKey(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
@@ -50,8 +96,7 @@ export async function loadSystemHealth() {
     pendingDriveResult,
     validSamplesResult,
     annotationSubmissionResult,
-    errorCountResult,
-    warningCountResult,
+    successfulEventResult,
     pendingRetryCountResult,
     terminalRetryCountResult,
     dashboardResult
@@ -63,20 +108,47 @@ export async function loadSystemHealth() {
     supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }).in("drive_upload_status", ["PENDING", "SKIPPED"]),
     supabaseAdmin.from("processed_samples").select("sample_id", { count: "exact", head: true }).eq("overall_status", "VALID"),
     supabaseAdmin.from("annotation_submissions").select("id", { count: "exact", head: true }),
-    supabaseAdmin.from("system_events").select("id", { count: "exact", head: true }).eq("severity", "ERROR").gte("created_at", since24h),
-    supabaseAdmin.from("system_events").select("id", { count: "exact", head: true }).eq("severity", "WARNING").gte("created_at", since24h),
+    supabaseAdmin.from("system_events").select("id,request_id,severity,area,action,status,message,member_code,batch_id,raw_id,sample_id,duration_ms,details,created_at").eq("severity", "INFO").gte("created_at", since7d).in("status", SUCCESS_STATUSES).order("created_at", { ascending: false }).limit(1000),
     supabaseAdmin.from("system_retry_jobs").select("id", { count: "exact", head: true }).in("status", ["PENDING", "RUNNING"]),
     supabaseAdmin.from("system_retry_jobs").select("attempts,max_attempts").eq("status", "FAILED"),
     supabaseAdmin.rpc("viclick_dashboard_summary", { p_scope: "overall" })
   ]);
 
-  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, errorCountResult, warningCountResult, pendingRetryCountResult, terminalRetryCountResult, dashboardResult].find((result) => result.error)?.error;
+  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, dashboardResult].find((result) => result.error)?.error;
   if (firstError) throw firstError;
 
-  const events = eventResult.data ?? [];
+  const events = (eventResult.data ?? []) as OperationalEvent[];
+  const successfulEvents = (successfulEventResult.data ?? []) as OperationalEvent[];
   const retryJobs = retryResult.data ?? [];
-  const errors24h = errorCountResult.count ?? 0;
-  const warnings24h = warningCountResult.count ?? 0;
+  const latestSuccessByKey = new Map<string, OperationalEvent>();
+  for (const event of successfulEvents) {
+    const key = eventResolutionKey(event);
+    if (!latestSuccessByKey.has(key)) latestSuccessByKey.set(key, event);
+  }
+  const completedRetryByEntity = new Map<string, string>();
+  for (const job of retryJobs) {
+    if (job.status !== "COMPLETED" || !job.completed_at) continue;
+    const previous = completedRetryByEntity.get(job.entity_id);
+    if (!previous || previous < job.completed_at) completedRetryByEntity.set(job.entity_id, job.completed_at);
+  }
+  const activeEvents: OperationalEvent[] = [];
+  const resolvedEvents: ResolvedOperationalEvent[] = [];
+  for (const event of events) {
+    const laterSuccess = latestSuccessByKey.get(eventResolutionKey(event));
+    const retryCompletedAt = event.area === "DRIVE" ? completedRetryByEntity.get(eventEntityId(event)) : undefined;
+    const resolvedAt = [laterSuccess?.created_at, retryCompletedAt]
+      .filter((value): value is string => Boolean(value && value > event.created_at))
+      .sort()
+      .at(-1);
+    if (resolvedAt) {
+      resolvedEvents.push({ ...event, resolved_at: resolvedAt, resolved_by_request_id: laterSuccess?.created_at === resolvedAt ? laterSuccess.request_id : null });
+    } else {
+      activeEvents.push(event);
+    }
+  }
+  const activeEvents24h = activeEvents.filter((event) => event.created_at >= since24h);
+  const errors24h = activeEvents24h.filter((event) => event.severity === "ERROR").length;
+  const warnings24h = activeEvents24h.filter((event) => event.severity === "WARNING").length;
   const pendingRetries = pendingRetryCountResult.count ?? 0;
   const terminalRetries = (terminalRetryCountResult.data ?? []).filter((job) => job.attempts >= job.max_attempts).length;
   const dashboard = (dashboardResult.data ?? {}) as DashboardSummary;
@@ -88,7 +160,7 @@ export async function loadSystemHealth() {
 
   return {
     generatedAt: new Date().toISOString(),
-    overallStatus: errors24h > 0 || terminalRetries > 0 ? "NEEDS_ATTENTION" : warnings24h > 0 || pendingRetries > 0 || (failedDriveResult.count ?? 0) > 0 ? "WARNING" : "HEALTHY",
+    overallStatus: activeEvents.some((event) => event.severity === "ERROR") || terminalRetries > 0 ? "NEEDS_ATTENTION" : activeEvents.length > 0 || pendingRetries > 0 || (failedDriveResult.count ?? 0) > 0 ? "WARNING" : "HEALTHY",
     services: [
       { id: "supabase", label: "Supabase", status: supabaseLatencyMs <= 1200 ? "HEALTHY" : "WARNING", detail: `${supabaseProbe.count ?? 0} tài khoản · phản hồi ${supabaseLatencyMs} ms`, latencyMs: supabaseLatencyMs },
       { id: "drive", label: "Google Drive", status: !driveConfigured ? "ERROR" : (failedDriveResult.count ?? 0) > 0 || pendingRetries > 0 ? "WARNING" : "HEALTHY", detail: driveConfigured ? `${failedDriveResult.count ?? 0} raw lỗi · ${pendingRetries} việc đang chờ retry` : "Chưa có cấu hình Drive hợp lệ." },
@@ -112,7 +184,9 @@ export async function loadSystemHealth() {
       region: process.env.VERCEL_REGION ?? null,
       commitSha: process.env.VERCEL_GIT_COMMIT_SHA ?? null
     },
-    events,
+    events: [...activeEvents, ...resolvedEvents].sort((left, right) => right.created_at.localeCompare(left.created_at)),
+    activeEvents,
+    resolvedEvents,
     retryJobs,
     dailySnapshots: snapshotResult.data ?? []
   };
