@@ -13,6 +13,7 @@ import { QualityControlWorkspace } from "@/components/quality-control-workspace"
 import { ProjectDataPreview } from "@/components/project-data-preview";
 import { SystemHealthPanel } from "@/components/system-health-panel";
 import { DailyMemberReport } from "@/components/daily-member-report";
+import { GuideReportExport } from "@/components/guide-report-export";
 import { MemberProgressPanel } from "@/components/member-progress-panel";
 import { ACTIVE_COLLECTION_SOURCES, APP_ROLES, APP_STATUSES, DATASET_SCHEMA, LEAD_SCOPES, OFFICIAL_CATEGORIES, OFFICIAL_SOURCES, PROCESSING_VERSIONS, REJECTION_REASONS, SOURCE_OF_TRUTH, STORAGE_PATHS, STRATEGY_LABELS, WORKFLOW } from "@/lib/viclickstance-schema";
 import { type AuthProfile } from "@/lib/auth-roles";
@@ -6077,7 +6078,7 @@ export function WorkspacePanel({ activeSection, accessToken, profile, activeMemb
   if (activeSection === "processing") return <ProcessingPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
   if (activeSection === "annotation") return <AnnotationPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
   if (activeSection === "my-progress") return <MemberProgressPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
-  if (activeSection === "system-health") return <><PanelHero section="system-health" /><SystemHealthPanel accessToken={accessToken} /><DailyMemberReport accessToken={accessToken} /></>;
+  if (activeSection === "system-health") return <><PanelHero section="system-health" /><SystemHealthPanel accessToken={accessToken} /><DailyMemberReport accessToken={accessToken} /><GuideReportExport accessToken={accessToken} /></>;
   if (activeSection === "quality-control") return <><PanelHero section="quality-control" /><QualityControlWorkspace accessToken={accessToken} profile={profile} /></>;
   if (activeSection === "final-dataset") return <FinalDatasetPanel accessToken={accessToken} profile={profile} />;
   return <DashboardContent accessToken={accessToken} />;

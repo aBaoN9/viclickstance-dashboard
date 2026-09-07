@@ -175,6 +175,10 @@ async function getAccessToken() {
   return tokenKey === "oauth" ? getOAuthAccessToken() : getServiceAccountAccessToken();
 }
 
+export async function getGoogleAccessToken() {
+  return getAccessToken();
+}
+
 async function driveFetch<T>(url: string, init: RequestInit = {}) {
   const accessToken = await getAccessToken();
   const response = await fetch(url, {
