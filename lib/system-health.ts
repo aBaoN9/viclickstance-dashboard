@@ -1,4 +1,5 @@
 import { isGoogleDriveConfigured } from "@/lib/google-drive";
+import { buildDailyMemberReport, loadProgressDataset, vietnamDateKey as progressDateKey } from "@/lib/member-progress";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 type DashboardSummary = {
@@ -17,7 +18,8 @@ export async function createDailySnapshot() {
   if (error) throw error;
   const snapshotDate = vietnamDateKey();
   const generatedAt = new Date().toISOString();
-  const metrics = (data ?? {}) as DashboardSummary;
+  const memberReport = buildDailyMemberReport(await loadProgressDataset(), progressDateKey());
+  const metrics = { ...((data ?? {}) as DashboardSummary), memberReport: { date: memberReport.date, summary: memberReport.summary, rows: memberReport.rows } };
   const { error: upsertError } = await supabaseAdmin.from("system_daily_snapshots").upsert({ snapshot_date: snapshotDate, metrics, generated_at: generatedAt, updated_at: generatedAt }, { onConflict: "snapshot_date" });
   if (upsertError) throw upsertError;
   const eventRetentionCutoff = new Date(Date.now() - 45 * 24 * 60 * 60_000).toISOString();
