@@ -1,9 +1,12 @@
 ﻿import { DATASET_SCHEMA, OFFICIAL_SOURCES } from "@/lib/viclickstance-schema";
 
+import { after } from "next/server";
 import { fetchArticlePage } from "@/lib/article-page-fetch";
 import { maintenanceResponseForRole } from "@/lib/maintenance";
+import { errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 type DeepSeekExtractRequest = {
   url?: string;
@@ -32,46 +35,56 @@ const IMAGE_MANIFEST_FIELDS = DATASET_SCHEMA.imageManifest;
 
 export async function POST(request: Request) {
   const startedAt = Date.now();
+  const requestId = requestIdFrom(request);
 
   const maintenanceResponse = await maintenanceResponseForRole(request, null);
   if (maintenanceResponse) return maintenanceResponse;
 
   if (process.env.NODE_ENV === "production" && process.env.DEEPSEEK_LAB_ENABLED !== "true") {
-    return Response.json({
+    return responseWithRequestId({
       success: false,
       message: "DeepSeek lab đang tắt trong production.",
       warnings: ["Đặt DEEPSEEK_LAB_ENABLED=true nếu muốn bật endpoint test này khi deploy."]
-    }, { status: 403 });
+    }, requestId, { status: 403 });
   }
 
   const body = await request.json().catch(() => ({})) as DeepSeekExtractRequest;
   const normalizedUrl = normalizeArticleUrl(body.url ?? "");
 
   if (!normalizedUrl) {
-    return Response.json({
+    return responseWithRequestId({
       success: false,
       message: "URL bài báo chưa hợp lệ.",
       warnings: ["Nhập URL đầy đủ, ví dụ: https://vnexpress.net/ten-bai-viet-1234567.html"]
-    }, { status: 400 });
+    }, requestId, { status: 400 });
   }
 
   const articleUrlWarning = validateLikelyArticleUrl(normalizedUrl);
   if (articleUrlWarning) {
-    return Response.json({
+    return responseWithRequestId({
       success: false,
       message: articleUrlWarning,
       warnings: ["Bạn đang nhập link chưa đủ slug/id bài báo nên lab chưa gọi DeepSeek để tránh tốn token."],
       elapsedMs: Date.now() - startedAt
-    }, { status: 400 });
+    }, requestId, { status: 400 });
   }
 
   const apiKey = process.env.DEEPSEEK_API_KEY;
   if (!apiKey) {
-    return Response.json({
+    after(() => logOperationalEvent({
+      requestId,
+      severity: "ERROR",
+      area: "DEEPSEEK",
+      action: "EXTRACT",
+      status: "FAILED",
+      message: "Chưa cấu hình DEEPSEEK_API_KEY trên server.",
+      durationMs: Date.now() - startedAt
+    }));
+    return responseWithRequestId({
       success: false,
       message: "Chưa cấu hình DEEPSEEK_API_KEY trên server.",
       warnings: ["Lab này không lưu DB và không ảnh hưởng web chính, nhưng cần DeepSeek key để gọi model."]
-    }, { status: 500 });
+    }, requestId, { status: 500 });
   }
 
   const crawlDatetimeIso = new Date().toISOString();
@@ -82,12 +95,23 @@ export async function POST(request: Request) {
   try {
     snapshot = await fetchArticleSnapshot(normalizedUrl);
   } catch (error) {
-    return Response.json({
+    const message = errorMessage(error, "Không tải được nội dung bài báo.");
+    after(() => logOperationalEvent({
+      requestId,
+      severity: "ERROR",
+      area: "DEEPSEEK",
+      action: "FETCH_ARTICLE",
+      status: "FAILED",
+      message,
+      durationMs: Date.now() - startedAt,
+      details: { sourceDomain: hostFromUrl(normalizedUrl) }
+    }));
+    return responseWithRequestId({
       success: false,
-      message: error instanceof Error ? error.message : "Không tải được nội dung bài báo.",
+      message,
       warnings: ["Kiểm tra URL, tường lửa, hoặc trang chặn crawler."],
       elapsedMs: Date.now() - startedAt
-    }, { status: 502 });
+    }, requestId, { status: 502 });
   }
 
   if (!detectedSource) {
@@ -200,8 +224,30 @@ export async function POST(request: Request) {
   const article = pickFields(values, RAW_FIELDS);
   const crawlLog = pickFields(values, CRAWL_LOG_FIELDS);
   const imageManifest = pickFields(values, IMAGE_MANIFEST_FIELDS);
+  const filledFields = Object.keys(values).filter((key) => values[key]);
+  const missingRawFields = RAW_FIELDS.filter((field) => !article[field]);
+  const elapsed = Date.now() - startedAt;
 
-  return Response.json({
+  after(() => logOperationalEvent({
+    requestId,
+    severity: warnings.length ? "WARNING" : "INFO",
+    area: "DEEPSEEK",
+    action: "EXTRACT",
+    status: warnings.length ? "FALLBACK" : "SUCCESS",
+    message: warnings.length ? `Trích xuất hoàn tất với ${warnings.length} cảnh báo.` : "Trích xuất DeepSeek hoàn tất.",
+    durationMs: elapsed,
+    details: {
+      sourceId: detectedSource?.id ?? null,
+      sourceDomain: hostFromUrl(snapshot.finalUrl || normalizedUrl),
+      model,
+      warningCount: warnings.length,
+      filledFieldCount: filledFields.length,
+      missingRawFieldCount: missingRawFields.length,
+      deepSeekMs: Date.now() - deepSeekStartedAt
+    }
+  }));
+
+  return responseWithRequestId({
     success: true,
     mode: "deepseek-lab",
     model,
@@ -209,8 +255,8 @@ export async function POST(request: Request) {
     article,
     crawlLog,
     imageManifest,
-    filledFields: Object.keys(values).filter((key) => values[key]),
-    missingRawFields: RAW_FIELDS.filter((field) => !article[field]),
+    filledFields,
+    missingRawFields,
     warnings,
     diagnostics: {
       finalUrl: snapshot.finalUrl,
@@ -221,8 +267,8 @@ export async function POST(request: Request) {
       usage,
       deepSeekMs: Date.now() - deepSeekStartedAt
     },
-    elapsedMs: Date.now() - startedAt
-  });
+    elapsedMs: elapsed
+  }, requestId);
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string) {

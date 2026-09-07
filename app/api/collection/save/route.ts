@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import { gzipSync } from "zlib";
+import { after } from "next/server";
 import sharp from "sharp";
 import { z } from "zod";
 import { fetchArticlePage } from "@/lib/article-page-fetch";
@@ -11,6 +12,8 @@ import { maintenanceResponseForRole } from "@/lib/maintenance";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { withRawDriveManifestLock } from "@/lib/drive-manifest-lock";
 import { isGoogleDriveConfigured, rawDriveBasePath, uploadCollectionRawToDrive } from "@/lib/google-drive";
+import { elapsedMs, enqueueRetryJob, errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
+import { processRetryJobs } from "@/lib/retry-jobs";
 import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
 
@@ -194,6 +197,8 @@ async function prepareUploadedImage(imageUpload: UploadedImage, requestedExtensi
 }
 
 export async function POST(request: Request) {
+  const requestId = requestIdFrom(request);
+  const startedAt = performance.now();
   const auth = await requireCollectionSaveRole(request);
   if ("response" in auth) return auth.response;
 
@@ -515,7 +520,32 @@ export async function POST(request: Request) {
     const driveStatusWarning = await updateRawDriveStatus(rawId, driveStatus, driveWarning);
     if (driveStatusWarning) driveWarning = driveWarning ? `${driveWarning} ${driveStatusWarning}` : driveStatusWarning;
 
-    return Response.json({
+    if (driveStatus !== "SUCCESS") {
+      await enqueueRetryJob({ jobType: "COLLECTION_RAW_DRIVE", entityId: rawId, payload: { rawId, batchId: selectedBatch.id }, error: driveWarning });
+      after(async () => {
+        try {
+          await processRetryJobs(2);
+        } catch (retryError) {
+          await logOperationalEvent({ requestId: `${requestId}:drive`, severity: "WARNING", area: "DRIVE", action: "COLLECTION_SYNC_DISPATCH", status: "RETRY_QUEUED", message: errorMessage(retryError, "Chưa chạy được worker đồng bộ Drive."), rawId, batchId: selectedBatch.id });
+        }
+      });
+    }
+    await logOperationalEvent({
+      requestId,
+      severity: driveStatus === "SUCCESS" ? "INFO" : "WARNING",
+      area: "COLLECTION",
+      action: "SAVE_RAW",
+      status: driveStatus === "SUCCESS" ? "SUCCESS" : "DRIVE_PENDING",
+      message: driveStatus === "SUCCESS" ? `Đã lưu ${rawId} vào Supabase và Drive.` : `Đã lưu ${rawId} vào Supabase; Drive chờ retry: ${driveWarning}`,
+      profile: { id: auth.userId, role: auth.role, full_name: auth.memberCode },
+      memberCode: auth.memberCode,
+      batchId: selectedBatch.id,
+      rawId,
+      durationMs: elapsedMs(startedAt),
+      details: { driveStatus, imageConversion: preparedImageUpload?.convertedFromAvif ? "AVIF_TO_JPEG" : null }
+    });
+
+    return responseWithRequestId({
       success: true,
       rawId,
       nextSequence: nextBatchSequence,
@@ -535,7 +565,7 @@ export async function POST(request: Request) {
       message: driveWarning
         ? `Đã ghi ${rawId} vào Supabase.${conversionNote ? ` ${conversionNote}` : ""} Drive: ${driveWarning}`
         : `Đã ghi ${rawId} vào Supabase và Google Drive.${conversionNote ? ` ${conversionNote}` : ""}`
-    });
+    }, requestId);
   } catch (error) {
     if (insertedRawId && !slotCommitted) {
       await supabaseAdmin!.from("crawl_logs").delete().eq("raw_id", insertedRawId);
@@ -543,10 +573,13 @@ export async function POST(request: Request) {
       await supabaseAdmin!.from("raw_articles").delete().eq("raw_id", insertedRawId);
     }
 
-    return Response.json({
+    const message = errorMessage(error, "Không lưu được raw sample vào Supabase.");
+    await logOperationalEvent({ requestId, severity: "ERROR", area: "COLLECTION", action: "SAVE_RAW", status: "FAILED", message, profile: { id: auth.userId, role: auth.role, full_name: auth.memberCode }, memberCode: auth.memberCode, batchId: selectedBatch.id, rawId: rawId || null, durationMs: elapsedMs(startedAt), details: { slotCommitted } });
+    return responseWithRequestId({
       success: false,
-      message: error instanceof Error ? error.message : typeof error === "object" && error && "message" in error ? String((error as { message?: unknown }).message) : "Không lưu được raw sample vào Supabase."
-    }, { status: 500 });
+      code: "COLLECTION_SAVE_FAILED",
+      message
+    }, requestId, { status: 500 });
   } finally {
     await releaseBatchSaveLock?.();
   }

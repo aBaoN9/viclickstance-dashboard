@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { isGoogleDriveConfigured, uploadProcessingBatchOutputsToDrive } from "@/lib/google-drive";
+import { elapsedMs, errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 const schema = z.object({ batchId: z.string().min(1) });
@@ -93,6 +94,8 @@ function clusterRows(rows: Record<string, unknown>[], key: string) {
 }
 
 export async function POST(request: Request) {
+  const requestId = requestIdFrom(request);
+  const startedAt = performance.now();
   const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "PROCESSING_MEMBER"]);
   if ("response" in auth) return auth.response;
 
@@ -194,7 +197,9 @@ export async function POST(request: Request) {
         summaryRows
       });
     } catch (driveError) {
-      return Response.json({ success: false, message: `Chưa xuất được Drive theo guide: ${driveError instanceof Error ? driveError.message : "lỗi không xác định"}` }, { status: 500 });
+      const message = `Chưa xuất được Drive theo guide: ${errorMessage(driveError, "lỗi không xác định")}`;
+      await logOperationalEvent({ requestId, severity: "ERROR", area: "PROCESSING", action: "SUBMIT_BATCH", status: "DRIVE_FAILED", message, profile: auth.profile, batchId: run.run_code ?? run.id, durationMs: elapsedMs(startedAt) });
+      return responseWithRequestId({ success: false, code: "PROCESSING_DRIVE_EXPORT_FAILED", message }, requestId, { status: 500 });
     }
 
     const { error: updateError } = await supabaseAdmin!
@@ -207,9 +212,12 @@ export async function POST(request: Request) {
       await supabaseAdmin!.from("collection_batches").update({ status: "PROCESSED", updated_at: new Date().toISOString() }).eq("crawl_batch_id", run.collection_batch_id);
     }
 
-    return Response.json({ success: true, message: `Đã nộp ${run.run_code ?? run.id}: ${processedCount}/${rawCount} processed, ${validCount} mẫu VALID vào annotation-ready. Drive: ${driveResult.basePath}.`, rawCount, processedCount, validCount, drive: driveResult });
+    await logOperationalEvent({ requestId, severity: "INFO", area: "PROCESSING", action: "SUBMIT_BATCH", status: "SUCCESS", message: `Đã nộp ${run.run_code ?? run.id}: ${validCount} mẫu VALID.`, profile: auth.profile, batchId: run.run_code ?? run.id, durationMs: elapsedMs(startedAt), details: { rawCount, processedCount, validCount, drivePath: driveResult.basePath } });
+    return responseWithRequestId({ success: true, message: `Đã nộp ${run.run_code ?? run.id}: ${processedCount}/${rawCount} processed, ${validCount} mẫu VALID vào annotation-ready. Drive: ${driveResult.basePath}.`, rawCount, processedCount, validCount, drive: driveResult }, requestId);
   } catch (error) {
-    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không nộp được batch xử lý." }, { status: 500 });
+    const message = errorMessage(error, "Không nộp được batch xử lý.");
+    await logOperationalEvent({ requestId, severity: "ERROR", area: "PROCESSING", action: "SUBMIT_BATCH", status: "FAILED", message, profile: auth.profile, batchId: parsed.success ? parsed.data.batchId : null, durationMs: elapsedMs(startedAt) });
+    return responseWithRequestId({ success: false, code: "PROCESSING_SUBMIT_FAILED", message }, requestId, { status: 500 });
   }
 }
 

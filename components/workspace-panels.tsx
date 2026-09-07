@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowRight, CheckCircle2, Database, ExternalLink, FileCheck2, FileText, Fingerprint, GitCompareArrows, Globe2, Images, LockKeyhole, PackageCheck, PenTool, RefreshCw, ShieldCheck, Sparkles, UploadCloud } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Clipboard, Database, ExternalLink, FileCheck2, FileText, Fingerprint, GitCompareArrows, Globe2, Images, LockKeyhole, PackageCheck, PenTool, RefreshCw, ShieldCheck, Sparkles, UploadCloud } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { DashboardContent } from "@/components/dashboard-content";
 import { QualityControlWorkspace } from "@/components/quality-control-workspace";
 import { ProjectDataPreview } from "@/components/project-data-preview";
+import { SystemHealthPanel } from "@/components/system-health-panel";
 import { ACTIVE_COLLECTION_SOURCES, APP_ROLES, APP_STATUSES, DATASET_SCHEMA, LEAD_SCOPES, OFFICIAL_CATEGORIES, OFFICIAL_SOURCES, PROCESSING_VERSIONS, REJECTION_REASONS, SOURCE_OF_TRUTH, STORAGE_PATHS, STRATEGY_LABELS, WORKFLOW } from "@/lib/viclickstance-schema";
 import { type AuthProfile } from "@/lib/auth-roles";
 import { annotationMembers, collectionMembers, processingMembers, projectMembers, type ProjectMember } from "@/lib/project-personnel";
@@ -4205,6 +4206,7 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
   const [managerAnnotatorFilter, setManagerAnnotatorFilter] = useState("ALL");
   const [selectedAnnotationId, setSelectedAnnotationId] = useState("");
   const [annotationMessage, setAnnotationMessage] = useState("Đang tải việc gán nhãn...");
+  const [annotationErrorId, setAnnotationErrorId] = useState("");
   const [isAnnotationLoading, setIsAnnotationLoading] = useState(false);
   const [isAnnotationSaving, setIsAnnotationSaving] = useState(false);
   const [lastSubmittedAnnotationId, setLastSubmittedAnnotationId] = useState("");
@@ -4417,31 +4419,55 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
   async function handleClaimRandom() {
     if (!accessToken) return;
     setIsAnnotationSaving(true);
+    setAnnotationErrorId("");
     setAnnotationMessage("Hệ thống đang tìm mẫu phù hợp...");
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 20_000);
+    const requestId = window.crypto?.randomUUID?.() ?? `annotation-${Date.now()}`;
     try {
-      const response = await fetch("/api/annotation/assignments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken },
-        body: JSON.stringify({ action: "claim-random", ...(annotationActingMemberCode ? { actingMemberCode: annotationActingMemberCode } : {}) }),
-        signal: controller.signal
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload?.success) {
-        setAnnotationMessage(payload?.message || "Không lấy được mẫu random. Bấm thử lại một lần giúp mình nha.");
-        return;
+      let lastFailure: { message: string; requestId: string } | null = null;
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 15_000);
+        try {
+          const response = await fetch("/api/annotation/assignments", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken, "x-request-id": requestId },
+            body: JSON.stringify({ action: "claim-random", ...(annotationActingMemberCode ? { actingMemberCode: annotationActingMemberCode } : {}) }),
+            signal: controller.signal
+          });
+          const payload = await response.json().catch(() => ({}));
+          if (response.ok && payload?.success) {
+            setAnnotationErrorId("");
+            setAnnotationMessage(payload.message || "Đã lấy mẫu random.");
+            setLastSubmittedAnnotationId("");
+            await loadAnnotationAssignments(payload.assignmentId);
+            setAnnotationTab("label");
+            return;
+          }
+          lastFailure = { message: payload?.message || "Không lấy được mẫu random.", requestId: payload?.requestId || requestId };
+          if (attempt === 1 && [429, 502, 503, 504].includes(response.status)) {
+            setAnnotationMessage("Kết nối đang chậm, hệ thống tự thử lại lần cuối...");
+            await new Promise((resolve) => window.setTimeout(resolve, 700));
+            continue;
+          }
+          break;
+        } catch (error) {
+          lastFailure = {
+            message: error instanceof DOMException && error.name === "AbortError" ? "Lấy mẫu quá 15 giây." : "Kết nối bị gián đoạn khi lấy mẫu.",
+            requestId
+          };
+          if (attempt === 1) {
+            setAnnotationMessage("Kết nối đang chậm, hệ thống tự thử lại lần cuối...");
+            await new Promise((resolve) => window.setTimeout(resolve, 700));
+            continue;
+          }
+        } finally {
+          window.clearTimeout(timeout);
+        }
       }
-      setAnnotationMessage(payload.message || "Đã lấy mẫu random.");
-      setLastSubmittedAnnotationId("");
-      await loadAnnotationAssignments(payload.assignmentId);
-      setAnnotationTab("label");
-    } catch (error) {
-      setAnnotationMessage(error instanceof DOMException && error.name === "AbortError"
-        ? "Lấy mẫu quá 20 giây nên hệ thống đã dừng chờ. Bấm thử lại một lần giúp mình nha."
-        : "Kết nối bị gián đoạn khi lấy mẫu. Không có mẫu nào bị mất; bấm thử lại một lần giúp mình nha.");
+      const finalRequestId = lastFailure?.requestId || requestId;
+      setAnnotationErrorId(finalRequestId);
+      setAnnotationMessage(`${lastFailure?.message || "Không lấy được mẫu random."} Không có mẫu nào bị mất.`);
     } finally {
-      window.clearTimeout(timeout);
       setIsAnnotationSaving(false);
     }
   }
@@ -4449,6 +4475,7 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
   async function handleSaveAnnotation(action: "save-draft" | "submit") {
     if (!accessToken || !selectedAssignment || !selectedDraft) return;
     setIsAnnotationSaving(true);
+    setAnnotationErrorId("");
     const payload = {
       assignmentId: selectedAssignment.id,
       sampleId: selectedAssignment.sampleId,
@@ -4458,7 +4485,11 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
     const response = await fetch("/api/annotation/assignments", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken }, body: JSON.stringify({ action, payload }) });
     const data = await response.json().catch(() => ({}));
     setIsAnnotationSaving(false);
-    if (!response.ok || !data?.success) { setAnnotationMessage(data?.message || "Không lưu được gán nhãn."); return; }
+    if (!response.ok || !data?.success) {
+      setAnnotationErrorId(data?.requestId || "");
+      setAnnotationMessage(data?.message || "Không lưu được gán nhãn.");
+      return;
+    }
     setAnnotationMessage(data.message || "Đã lưu gán nhãn.");
     setLastSubmittedAnnotationId(action === "submit" ? selectedAssignment.id : "");
     await loadAnnotationAssignments(action === "submit" ? "" : selectedAssignment.id, action === "submit");
@@ -4547,7 +4578,7 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
           <CardContent className="grid gap-3">
             {annotationTabs.map((tab) => <button key={tab.id} type="button" onClick={() => setAnnotationTab(tab.id)} className={cn("rounded-2xl p-3 text-left ring-1 transition", annotationTab === tab.id ? "bg-violet-50 ring-violet-200" : "bg-white ring-slate-100 hover:bg-slate-50")}><b className="text-sm text-slate-950">{tab.label}</b><p className="mt-1 text-xs leading-5 text-slate-500">{tab.hint}</p></button>)}
             <Button onClick={handleClaimRandom} disabled={!canAnnotate || isAnnotationSaving || isAnnotationLoading} className="bg-violet-600 hover:bg-violet-500">{isAnnotationSaving ? "Đang lấy mẫu..." : "Lấy mẫu random"}</Button>
-            <div className="rounded-2xl bg-slate-50 p-3 text-xs font-semibold text-slate-500">{annotationMessage}</div>
+            <div className="rounded-2xl bg-slate-50 p-3 text-xs font-semibold text-slate-500"><p>{annotationMessage}</p>{annotationErrorId ? <button type="button" onClick={() => void navigator.clipboard?.writeText(annotationErrorId)} className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-xl bg-white px-3 text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"><Clipboard className="h-3.5 w-3.5" />Copy mã lỗi {annotationErrorId.slice(0, 13)}</button> : null}</div>
           </CardContent>
         </Card>
 
@@ -6043,6 +6074,7 @@ export function WorkspacePanel({ activeSection, accessToken, profile, activeMemb
   if (activeSection === "collection") return <CollectionPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
   if (activeSection === "processing") return <ProcessingPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
   if (activeSection === "annotation") return <AnnotationPanel accessToken={accessToken} profile={profile} activeMember={activeMember} />;
+  if (activeSection === "system-health") return <><PanelHero section="system-health" /><SystemHealthPanel accessToken={accessToken} /></>;
   if (activeSection === "quality-control") return <><PanelHero section="quality-control" /><QualityControlWorkspace accessToken={accessToken} profile={profile} /></>;
   if (activeSection === "final-dataset") return <FinalDatasetPanel accessToken={accessToken} profile={profile} />;
   return <DashboardContent accessToken={accessToken} />;

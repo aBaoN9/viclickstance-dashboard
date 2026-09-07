@@ -1,0 +1,117 @@
+import { isGoogleDriveConfigured } from "@/lib/google-drive";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+
+type DashboardSummary = {
+  generated_at?: string;
+  generatedAt?: string;
+  counts?: Record<string, number>;
+};
+
+export function vietnamDateKey(date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+
+export async function createDailySnapshot() {
+  if (!supabaseAdmin) throw new Error("Thiếu cấu hình Supabase trên server.");
+  const { data, error } = await supabaseAdmin.rpc("viclick_dashboard_summary", { p_scope: "overall" });
+  if (error) throw error;
+  const snapshotDate = vietnamDateKey();
+  const generatedAt = new Date().toISOString();
+  const metrics = (data ?? {}) as DashboardSummary;
+  const { error: upsertError } = await supabaseAdmin.from("system_daily_snapshots").upsert({ snapshot_date: snapshotDate, metrics, generated_at: generatedAt, updated_at: generatedAt }, { onConflict: "snapshot_date" });
+  if (upsertError) throw upsertError;
+  const eventRetentionCutoff = new Date(Date.now() - 45 * 24 * 60 * 60_000).toISOString();
+  const retryRetentionCutoff = new Date(Date.now() - 14 * 24 * 60 * 60_000).toISOString();
+  const [eventCleanup, retryCleanup] = await Promise.all([
+    supabaseAdmin.from("system_events").delete().lt("created_at", eventRetentionCutoff),
+    supabaseAdmin.from("system_retry_jobs").delete().eq("status", "COMPLETED").lt("completed_at", retryRetentionCutoff)
+  ]);
+  if (eventCleanup.error) throw eventCleanup.error;
+  if (retryCleanup.error) throw retryCleanup.error;
+  return { snapshotDate, generatedAt, metrics };
+}
+
+export async function loadSystemHealth() {
+  if (!supabaseAdmin) throw new Error("Thiếu cấu hình Supabase trên server.");
+  const startedAt = performance.now();
+  const supabaseProbe = await supabaseAdmin.from("profiles").select("id", { count: "exact", head: true });
+  const supabaseLatencyMs = Math.round(performance.now() - startedAt);
+  if (supabaseProbe.error) throw supabaseProbe.error;
+
+  const since24h = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+  const since7d = new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString();
+  const [
+    eventResult,
+    retryResult,
+    snapshotResult,
+    failedDriveResult,
+    pendingDriveResult,
+    validSamplesResult,
+    annotationSubmissionResult,
+    errorCountResult,
+    warningCountResult,
+    pendingRetryCountResult,
+    terminalRetryCountResult,
+    dashboardResult
+  ] = await Promise.all([
+    supabaseAdmin.from("system_events").select("id,request_id,severity,area,action,status,message,member_code,batch_id,raw_id,sample_id,duration_ms,details,created_at").gte("created_at", since7d).in("severity", ["WARNING", "ERROR"]).order("created_at", { ascending: false }).limit(120),
+    supabaseAdmin.from("system_retry_jobs").select("id,dedupe_key,job_type,entity_id,status,revision,attempts,max_attempts,next_attempt_at,last_error,created_at,updated_at,completed_at").order("updated_at", { ascending: false }).limit(100),
+    supabaseAdmin.from("system_daily_snapshots").select("snapshot_date,metrics,generated_at").order("snapshot_date", { ascending: false }).limit(14),
+    supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }).eq("drive_upload_status", "FAILED"),
+    supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }).in("drive_upload_status", ["PENDING", "SKIPPED"]),
+    supabaseAdmin.from("processed_samples").select("sample_id", { count: "exact", head: true }).eq("overall_status", "VALID"),
+    supabaseAdmin.from("annotation_submissions").select("id", { count: "exact", head: true }),
+    supabaseAdmin.from("system_events").select("id", { count: "exact", head: true }).eq("severity", "ERROR").gte("created_at", since24h),
+    supabaseAdmin.from("system_events").select("id", { count: "exact", head: true }).eq("severity", "WARNING").gte("created_at", since24h),
+    supabaseAdmin.from("system_retry_jobs").select("id", { count: "exact", head: true }).in("status", ["PENDING", "RUNNING"]),
+    supabaseAdmin.from("system_retry_jobs").select("attempts,max_attempts").eq("status", "FAILED"),
+    supabaseAdmin.rpc("viclick_dashboard_summary", { p_scope: "overall" })
+  ]);
+
+  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, errorCountResult, warningCountResult, pendingRetryCountResult, terminalRetryCountResult, dashboardResult].find((result) => result.error)?.error;
+  if (firstError) throw firstError;
+
+  const events = eventResult.data ?? [];
+  const retryJobs = retryResult.data ?? [];
+  const errors24h = errorCountResult.count ?? 0;
+  const warnings24h = warningCountResult.count ?? 0;
+  const pendingRetries = pendingRetryCountResult.count ?? 0;
+  const terminalRetries = (terminalRetryCountResult.data ?? []).filter((job) => job.attempts >= job.max_attempts).length;
+  const dashboard = (dashboardResult.data ?? {}) as DashboardSummary;
+  const counts = dashboard.counts ?? {};
+  const annotationTarget = Number(counts.annotation_target ?? 0);
+  const annotationSubmissions = Number(counts.annotation_submissions ?? annotationSubmissionResult.count ?? 0);
+  const role3RemainingSlots = Math.max(0, annotationTarget - annotationSubmissions);
+  const driveConfigured = isGoogleDriveConfigured();
+
+  return {
+    generatedAt: new Date().toISOString(),
+    overallStatus: errors24h > 0 || terminalRetries > 0 ? "NEEDS_ATTENTION" : warnings24h > 0 || pendingRetries > 0 || (failedDriveResult.count ?? 0) > 0 ? "WARNING" : "HEALTHY",
+    services: [
+      { id: "supabase", label: "Supabase", status: supabaseLatencyMs <= 1200 ? "HEALTHY" : "WARNING", detail: `${supabaseProbe.count ?? 0} tài khoản · phản hồi ${supabaseLatencyMs} ms`, latencyMs: supabaseLatencyMs },
+      { id: "drive", label: "Google Drive", status: !driveConfigured ? "ERROR" : (failedDriveResult.count ?? 0) > 0 || pendingRetries > 0 ? "WARNING" : "HEALTHY", detail: driveConfigured ? `${failedDriveResult.count ?? 0} raw lỗi · ${pendingRetries} việc đang chờ retry` : "Chưa có cấu hình Drive hợp lệ." },
+      { id: "role3", label: "Role 3 · Gán nhãn", status: (validSamplesResult.count ?? 0) > 0 ? "HEALTHY" : "WARNING", detail: `${validSamplesResult.count ?? 0} mẫu VALID · còn khoảng ${role3RemainingSlots} lượt gán` },
+      { id: "deepseek", label: "DeepSeek", status: process.env.DEEPSEEK_API_KEY ? "HEALTHY" : "ERROR", detail: process.env.DEEPSEEK_API_KEY ? "API key đã cấu hình; chỉ gọi khi nhân sự trích xuất." : "Thiếu DEEPSEEK_API_KEY." }
+    ],
+    counters: {
+      errors24h,
+      warnings24h,
+      pendingRetries,
+      terminalRetries,
+      failedDriveRaw: failedDriveResult.count ?? 0,
+      pendingDriveRaw: pendingDriveResult.count ?? 0,
+      validSamples: validSamplesResult.count ?? 0,
+      annotationSubmissions,
+      annotationTarget,
+      role3RemainingSlots
+    },
+    environment: {
+      vercelEnvironment: process.env.VERCEL_ENV ?? "local",
+      region: process.env.VERCEL_REGION ?? null,
+      commitSha: process.env.VERCEL_GIT_COMMIT_SHA ?? null
+    },
+    events,
+    retryJobs,
+    dailySnapshots: snapshotResult.data ?? []
+  };
+}

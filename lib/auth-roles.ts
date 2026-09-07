@@ -20,7 +20,7 @@ export type AuthProfile = {
 };
 
 export const roleWorkspaceAccess: Record<AppRole, WorkspaceSection[]> = {
-  PROJECT_MANAGER: ["dashboard", "data-foundation", "personnel", "collection", "processing", "annotation", "quality-control", "final-dataset"],
+  PROJECT_MANAGER: ["dashboard", "data-foundation", "personnel", "collection", "processing", "annotation", "system-health", "quality-control", "final-dataset"],
   STUDENT_LEADER: ["dashboard", "data-foundation", "collection", "processing", "annotation", "quality-control", "final-dataset"],
   COLLECTION_MEMBER: ["dashboard", "data-foundation", "collection"],
   PROCESSING_MEMBER: ["dashboard", "data-foundation", "processing"],

@@ -1,9 +1,10 @@
 ﻿import { z } from "zod";
 import { unstable_cache } from "next/cache";
 import { after } from "next/server";
-import { syncAnnotationDrive } from "@/lib/annotation-drive-sync";
 import { requireApiProfile } from "@/lib/api-auth";
+import { elapsedMs, enqueueRetryJob, errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
 import { annotationMembers } from "@/lib/project-personnel";
+import { processRetryJobs } from "@/lib/retry-jobs";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const maxDuration = 60;
@@ -404,19 +405,19 @@ function validateSubmission(payload: z.infer<typeof annotationPayloadSchema>, he
   return null;
 }
 
-function scheduleAnnotationDriveSync(assignmentId: string) {
+async function scheduleAnnotationDriveSync(assignmentId: string, parentRequestId: string) {
+  await enqueueRetryJob({ jobType: "ANNOTATION_DRIVE", entityId: assignmentId, payload: { assignmentId } });
   after(async () => {
     try {
-      const result = await syncAnnotationDrive({ assignmentId });
-      const failure = result.outcomes.find((item) => item.error);
-      if (failure) console.error("Annotation Drive sync failed:", failure);
+      await processRetryJobs(3);
     } catch (error) {
-      console.error("Annotation Drive sync failed:", error);
+      await logOperationalEvent({ requestId: `${parentRequestId}:drive`, severity: "WARNING", area: "DRIVE", action: "ANNOTATION_SYNC_DISPATCH", status: "RETRY_QUEUED", message: errorMessage(error, "Chưa chạy được worker đồng bộ Drive."), details: { assignmentId } });
     }
   });
 }
 
 export async function GET(request: Request) {
+  const requestId = requestIdFrom(request);
   const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "ANNOTATION_MEMBER"]);
   if ("response" in auth) return auth.response;
   const isManagerView = auth.profile.role === "PROJECT_MANAGER" || auth.profile.role === "STUDENT_LEADER";
@@ -431,17 +432,21 @@ export async function GET(request: Request) {
       annotationStats(scopedProfileId, scopedManagerView),
       scopedManagerView ? loadCachedManagerOverview() : Promise.resolve(null)
     ]);
-    return Response.json({ success: true, assignments, stats, managerOverview, actingMemberCode: actingMemberCode?.toUpperCase() ?? null, policy: { defaultAnnotators: 2, tripleAnnotationRate: 20, randomMode: true } });
+    return responseWithRequestId({ success: true, assignments, stats, managerOverview, actingMemberCode: actingMemberCode?.toUpperCase() ?? null, policy: { defaultAnnotators: 2, tripleAnnotationRate: 20, randomMode: true } }, requestId);
   } catch (error) {
-    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không tải được dữ liệu gán nhãn." }, { status: 500 });
+    const message = errorMessage(error, "Không tải được dữ liệu gán nhãn.");
+    await logOperationalEvent({ requestId, severity: "ERROR", area: "ANNOTATION", action: "LOAD_ASSIGNMENTS", status: "FAILED", message, profile: auth.profile });
+    return responseWithRequestId({ success: false, code: "ANNOTATION_LOAD_FAILED", message }, requestId, { status: 500 });
   }
 }
 
 export async function POST(request: Request) {
+  const requestId = requestIdFrom(request);
+  const startedAt = performance.now();
   const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "ANNOTATION_MEMBER"]);
   if ("response" in auth) return auth.response;
   const parsed = postSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return Response.json({ success: false, message: "Thông tin gán nhãn chưa hợp lệ.", issues: parsed.error.flatten() }, { status: 400 });
+  if (!parsed.success) return responseWithRequestId({ success: false, code: "ANNOTATION_PAYLOAD_INVALID", message: "Thông tin gán nhãn chưa hợp lệ.", issues: parsed.error.flatten() }, requestId, { status: 400 });
   const isManagerView = auth.profile.role === "PROJECT_MANAGER" || auth.profile.role === "STUDENT_LEADER";
 
   try {
@@ -449,9 +454,10 @@ export async function POST(request: Request) {
       const actingProfile = isManagerView ? await resolveActingAnnotator(parsed.data.actingMemberCode) : null;
       const claimProfile = actingProfile ?? auth.profile;
       const assignmentId = await claimRandomAssignment(claimProfile.id, claimProfile.full_name);
-      scheduleAnnotationDriveSync(assignmentId);
+      await scheduleAnnotationDriveSync(assignmentId, requestId);
       const actingMessage = actingProfile ? ` cho ${parsed.data.actingMemberCode?.toUpperCase()}` : "";
-      return Response.json({ success: true, assignmentId, message: `Đã lấy một headline ngẫu nhiên${actingMessage}.` });
+      await logOperationalEvent({ requestId, severity: "INFO", area: "ANNOTATION", action: "CLAIM_RANDOM", status: "SUCCESS", message: `Đã lấy assignment ${assignmentId}${actingMessage}.`, profile: claimProfile, durationMs: elapsedMs(startedAt), details: { assignmentId } });
+      return responseWithRequestId({ success: true, assignmentId, message: `Đã lấy một headline ngẫu nhiên${actingMessage}.` }, requestId);
     }
 
     const sample = await assertAssignmentAccess(parsed.data.payload.assignmentId!, parsed.data.payload.sampleId!, auth.profile.id, isManagerView);
@@ -461,20 +467,24 @@ export async function POST(request: Request) {
       const { error } = await supabaseAdmin!.from("annotation_drafts").upsert({ ...dbPayload, saved_at: new Date().toISOString() }, { onConflict: "assignment_id" });
       if (error) throw new Error(error.message);
       await supabaseAdmin!.from("annotation_assignments").update({ status: "IN_PROGRESS" }).eq("id", parsed.data.payload.assignmentId);
-      scheduleAnnotationDriveSync(parsed.data.payload.assignmentId!);
-      return Response.json({ success: true, message: "Đã lưu nháp gán nhãn." });
+      await scheduleAnnotationDriveSync(parsed.data.payload.assignmentId!, requestId);
+      return responseWithRequestId({ success: true, message: "Đã lưu nháp gán nhãn." }, requestId);
     }
 
     const validationError = validateSubmission(parsed.data.payload, sample.headline_annotation);
-    if (validationError) return Response.json({ success: false, message: validationError }, { status: 400 });
+    if (validationError) return responseWithRequestId({ success: false, code: "ANNOTATION_VALIDATION_FAILED", message: validationError }, requestId, { status: 400 });
 
     const { error } = await supabaseAdmin!.from("annotation_submissions").upsert({ ...dbPayload, submitted_at: new Date().toISOString() }, { onConflict: "assignment_id" });
     if (error) throw new Error(error.message);
     await supabaseAdmin!.from("annotation_assignments").update({ status: "SUBMITTED", submitted_at: new Date().toISOString() }).eq("id", parsed.data.payload.assignmentId);
-    scheduleAnnotationDriveSync(parsed.data.payload.assignmentId!);
-    return Response.json({ success: true, message: parsed.data.payload.needsReview ? "Đã nộp nhãn và đưa vào hàng cần review." : "Đã nộp nhãn." });
+    await scheduleAnnotationDriveSync(parsed.data.payload.assignmentId!, requestId);
+    await logOperationalEvent({ requestId, severity: "INFO", area: "ANNOTATION", action: "SUBMIT", status: "SUCCESS", message: `Đã nộp assignment ${parsed.data.payload.assignmentId}.`, profile: auth.profile, sampleId: parsed.data.payload.sampleId, durationMs: elapsedMs(startedAt), details: { needsReview: parsed.data.payload.needsReview } });
+    return responseWithRequestId({ success: true, message: parsed.data.payload.needsReview ? "Đã nộp nhãn và đưa vào hàng cần review." : "Đã nộp nhãn." }, requestId);
   } catch (error) {
-    return Response.json({ success: false, message: error instanceof Error ? error.message : "Không lưu được gán nhãn." }, { status: 500 });
+    const message = errorMessage(error, "Không lưu được gán nhãn.");
+    const action = parsed.data.action === "claim-random" ? "CLAIM_RANDOM" : parsed.data.action === "save-draft" ? "SAVE_DRAFT" : "SUBMIT";
+    await logOperationalEvent({ requestId, severity: "ERROR", area: "ANNOTATION", action, status: "FAILED", message, profile: auth.profile, sampleId: parsed.data.action === "claim-random" ? null : parsed.data.payload.sampleId, durationMs: elapsedMs(startedAt) });
+    return responseWithRequestId({ success: false, code: `ANNOTATION_${action}_FAILED`, message }, requestId, { status: 500 });
   }
 }
 

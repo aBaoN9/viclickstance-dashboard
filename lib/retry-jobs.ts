@@ -1,0 +1,38 @@
+import { syncAnnotationDrive } from "@/lib/annotation-drive-sync";
+import { retryCollectionRawDrive } from "@/lib/collection-drive-retry";
+import { completeRetryJob, failRetryJob, logOperationalEvent, type RetryJob } from "@/lib/operations";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+
+export async function processRetryJobs(limit = 5) {
+  if (!supabaseAdmin) throw new Error("Thiếu cấu hình Supabase trên server.");
+  const { data, error } = await supabaseAdmin.rpc("viclick_claim_retry_jobs", { p_limit: limit });
+  if (error) throw error;
+  const jobs = (data ?? []) as RetryJob[];
+  const outcomes: Array<{ id: string; jobType: string; entityId: string; success: boolean; message: string }> = [];
+
+  for (const job of jobs) {
+    const requestId = `retry:${job.id}:${job.attempts}`;
+    const startedAt = performance.now();
+    try {
+      if (job.job_type === "COLLECTION_RAW_DRIVE") {
+        await retryCollectionRawDrive(job.entity_id);
+      } else if (job.job_type === "ANNOTATION_DRIVE") {
+        const result = await syncAnnotationDrive({ assignmentId: job.entity_id });
+        const failure = result.outcomes.find((item) => item.error);
+        if (failure) throw new Error(failure.error);
+      } else {
+        throw new Error(`Loại retry không được hỗ trợ: ${job.job_type}`);
+      }
+      const completed = await completeRetryJob(job);
+      await logOperationalEvent({ requestId, severity: "INFO", area: "DRIVE", action: "AUTO_RETRY", status: completed ? "SUCCESS" : "SUPERSEDED", message: completed ? `Đồng bộ lại ${job.job_type} thành công.` : `Đã đồng bộ ${job.job_type}; có phiên bản mới hơn đang chờ.`, durationMs: Math.round(performance.now() - startedAt), details: { jobId: job.id, entityId: job.entity_id, attempt: job.attempts, revision: job.revision } });
+      outcomes.push({ id: job.id, jobType: job.job_type, entityId: job.entity_id, success: true, message: completed ? "Đồng bộ thành công." : "Đã đồng bộ; phiên bản mới hơn vẫn được giữ trong hàng chờ." });
+    } catch (jobError) {
+      const failedCurrentRevision = await failRetryJob(job, jobError);
+      const message = jobError instanceof Error ? jobError.message : "Không xử lý được retry job.";
+      await logOperationalEvent({ requestId, severity: failedCurrentRevision && job.attempts >= job.max_attempts ? "ERROR" : "WARNING", area: "DRIVE", action: "AUTO_RETRY", status: failedCurrentRevision ? "FAILED" : "SUPERSEDED", message: failedCurrentRevision ? message : `${message} Phiên bản mới hơn vẫn còn trong hàng chờ.`, durationMs: Math.round(performance.now() - startedAt), details: { jobId: job.id, entityId: job.entity_id, attempt: job.attempts, maxAttempts: job.max_attempts, revision: job.revision } });
+      outcomes.push({ id: job.id, jobType: job.job_type, entityId: job.entity_id, success: false, message });
+    }
+  }
+
+  return { claimed: jobs.length, succeeded: outcomes.filter((item) => item.success).length, failed: outcomes.filter((item) => !item.success).length, outcomes };
+}
