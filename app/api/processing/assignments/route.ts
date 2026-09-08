@@ -161,6 +161,7 @@ export async function GET(request: Request) {
   }
   const processorStats = processingMembers.filter((member) => member.availability === "Đang hoạt động").map((member) => {
     const memberRuns = allRuns.filter((run) => (run.assigned_processor_code ?? "").toUpperCase() === member.code);
+    const heldRuns = memberRuns.filter((run) => run.status === "PROCESSING" || run.status === "RUNNING");
     const valid = memberRuns.reduce((sum, run) => sum + (countMap.get(run.id)?.valid ?? 0), 0);
     const review = memberRuns.reduce((sum, run) => sum + (countMap.get(run.id)?.review ?? 0), 0);
     const rejected = memberRuns.reduce((sum, run) => sum + (countMap.get(run.id)?.rejected ?? 0), 0);
@@ -168,7 +169,9 @@ export async function GET(request: Request) {
       code: member.code,
       name: member.name,
       assigned: memberRuns.length,
-      processing: memberRuns.filter((run) => run.status === "PROCESSING" || run.status === "RUNNING").length,
+      processing: heldRuns.length,
+      heldBatches: heldRuns.length,
+      heldRaw: heldRuns.reduce((sum, run) => sum + Number(run.input_count ?? 0), 0),
       submitted: memberRuns.filter((run) => run.status === "READY_FOR_ANNOTATION" || run.status === "PROCESSED").length,
       valid,
       review,

@@ -52,7 +52,7 @@ function isCurrentDecision(decision: ProcessingDecision | null, updatedAt: unkno
   return Number.isFinite(decidedAtMs) && Number.isFinite(updatedAtMs) && decidedAtMs >= updatedAtMs;
 }
 
-const qcSelect = "sample_id, raw_id, processing_run_id, source_id, source_name, project_category, headline_raw, headline_annotation, canonical_url_clean, project_category_status, text_quality_status, image_quality_status, metadata_quality_status, duplicate_status, overall_status, rejection_reason, processing_note, reviewer_id, updated_at";
+const qcSelect = "sample_id, raw_id, processing_run_id, source_id, source_name, project_category, headline_raw, headline_annotation, lead_raw, lead_clean, body_excerpt_clean, canonical_url_clean, publish_datetime_iso, publish_month, original_image_path, standard_image_path, thumbnail_image_path, image_width, image_height, image_file_size, image_status, project_category_status, text_quality_status, image_quality_status, metadata_quality_status, duplicate_status, overall_status, rejection_reason, processing_note, reviewer_id, updated_at";
 
 async function loadPendingProcessedSamples() {
   const rows: any[] = [];
@@ -105,8 +105,11 @@ export async function GET(request: Request) {
     const candidateRows = await loadPendingProcessedSamples();
     const runIds = [...new Set(candidateRows.map((sample) => sample.processing_run_id).filter(Boolean))];
     const sampleIds = candidateRows.map((sample) => sample.sample_id);
-    const [runs, assignments, submissions, qcRows, finalRows, resolvedResult] = await Promise.all([
-      queryByValues("processing_runs", "id, run_code, assigned_processor_code, status", "id", runIds),
+    const rawIds = candidateRows.map((sample) => sample.raw_id);
+    const [runs, rawRows, imageRows, assignments, submissions, qcRows, finalRows, resolvedResult] = await Promise.all([
+      queryByValues("processing_runs", "id, run_code, collection_batch_id, assigned_processor_code, status", "id", runIds),
+      queryByValues("raw_articles", "raw_id, headline_raw, lead_raw, body_excerpt_raw, publish_datetime_iso, thumbnail_url, image_file_name, collection_note, crawl_batch_id", "raw_id", rawIds),
+      queryByValues("image_manifest", "raw_id, image_url, local_image_path, image_width, image_height, file_size_bytes, download_status, image_note", "raw_id", rawIds),
       queryByValues("annotation_assignments", "sample_id", "sample_id", sampleIds),
       queryByValues("annotation_submissions", "sample_id", "sample_id", sampleIds),
       queryByValues("qc_reviews", "sample_id", "sample_id", sampleIds),
@@ -116,6 +119,11 @@ export async function GET(request: Request) {
     if (resolvedResult.error) throw new Error(resolvedResult.error.message);
 
     const runById = new Map(runs.map((run) => [run.id, run]));
+    const rawById = new Map(rawRows.map((raw) => [raw.raw_id, raw]));
+    const imageByRawId = new Map(imageRows.map((image) => [image.raw_id, image]));
+    const collectionBatchIds = [...new Set(runs.map((run) => run.collection_batch_id).filter(Boolean))];
+    const collectionBatches = await queryByValues("collection_batches", "crawl_batch_id, batch_month, source_id, project_category", "crawl_batch_id", collectionBatchIds);
+    const collectionBatchById = new Map(collectionBatches.map((batch) => [batch.crawl_batch_id, batch]));
     const usedSamples = new Set([
       ...assignments.map((row) => row.sample_id),
       ...submissions.map((row) => row.sample_id),
@@ -124,6 +132,9 @@ export async function GET(request: Request) {
     ]);
     const rows = candidateRows.map((sample) => {
       const run = sample.processing_run_id ? runById.get(sample.processing_run_id) : null;
+      const raw = rawById.get(sample.raw_id);
+      const image = imageByRawId.get(sample.raw_id);
+      const collectionBatch = run?.collection_batch_id ? collectionBatchById.get(run.collection_batch_id) : null;
       const decision = readLatestDecision(sample.processing_note);
       return {
         sampleId: sample.sample_id,
@@ -133,7 +144,21 @@ export async function GET(request: Request) {
         category: sample.project_category,
         headlineRaw: sample.headline_raw,
         headlineAnnotation: sample.headline_annotation,
+        leadRaw: raw?.lead_raw ?? sample.lead_raw,
+        leadClean: sample.lead_clean,
+        bodyExcerptRaw: raw?.body_excerpt_raw ?? null,
+        bodyExcerptClean: sample.body_excerpt_clean,
         canonicalUrl: sample.canonical_url_clean,
+        publishDatetime: sample.publish_datetime_iso ?? raw?.publish_datetime_iso ?? null,
+        expectedMonth: collectionBatch?.batch_month ?? null,
+        imageUrl: image?.image_url ?? raw?.thumbnail_url ?? null,
+        imagePath: sample.standard_image_path ?? sample.original_image_path ?? image?.local_image_path ?? null,
+        imageWidth: sample.image_width ?? image?.image_width ?? null,
+        imageHeight: sample.image_height ?? image?.image_height ?? null,
+        imageFileSize: sample.image_file_size ?? image?.file_size_bytes ?? null,
+        imageStatus: sample.image_status ?? image?.download_status ?? null,
+        imageNote: image?.image_note ?? null,
+        collectionNote: raw?.collection_note ?? null,
         projectCategoryStatus: sample.project_category_status,
         textQualityStatus: sample.text_quality_status,
         imageQualityStatus: sample.image_quality_status,
