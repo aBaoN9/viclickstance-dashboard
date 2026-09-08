@@ -3860,16 +3860,16 @@ function ProcessingPanel({ accessToken, profile, activeMember }: { accessToken?:
   };
   const handleReturnReviewToCollection = async () => {
     if (!selectedAssignment || !accessToken) return;
-    const returnCount = Math.max(selectedAssignment.review, selectedReturnToCollection);
-    if (returnCount <= 0) { setProcessingMessage("Batch này chưa có mẫu REVIEW để trả Thu thập."); return; }
-    const confirmed = window.confirm("Trả " + returnCount + " mẫu REVIEW của " + selectedAssignment.rawBatch + " về Thu thập? Hệ thống sẽ tạo issue log, đánh dấu item cần bổ sung và cập nhật trạng thái batch gốc.");
+    const rawIds = processingRecords.filter((record) => ["REVIEW", "REJECTED"].includes(String(record.processed?.overall_status ?? ""))).map((record) => String(record.raw.raw_id));
+    const returnCount = rawIds.length || Math.max(selectedAssignment.review, selectedReturnToCollection);
+    if (returnCount <= 0) { setProcessingMessage("Batch này chưa có mẫu REVIEW/REJECTED để yêu cầu Role 1 sửa."); return; }
+    const confirmed = window.confirm("Gửi " + returnCount + " yêu cầu sửa của " + selectedAssignment.rawBatch + " cho PM duyệt? Chưa có raw hay batch nào bị thay đổi. Sau khi duyệt, hệ thống sẽ cấp batch sửa riêng và raw_id mới.");
     if (!confirmed) return;
-    setProcessingMessage("Đang trả mẫu REVIEW về Thu thập...");
-    const response = await fetch("/api/processing/return-to-collection", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken }, body: JSON.stringify({ batchId: selectedAssignment.rawBatch, reason: "Nhóm Xử lý yêu cầu bổ sung raw/ảnh/metadata cho mẫu REVIEW." }) });
+    setProcessingMessage("Đang gửi yêu cầu sửa cho PM...");
+    const response = await fetch("/api/processing/return-to-collection", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken }, body: JSON.stringify({ batchId: selectedAssignment.rawBatch, rawIds, issueType: "REVIEW_DATA", reason: "Nhóm Xử lý yêu cầu Role 1 tạo raw thay thế vì dữ liệu/ảnh/metadata chưa đạt." }) });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok || !payload?.success) { setProcessingMessage(payload?.message || "Không trả được mẫu REVIEW về Thu thập."); return; }
-    setProcessingMessage(payload.message || "Đã trả mẫu REVIEW về Thu thập.");
-    setProcessingAssignments((current) => current.map((item) => item.id === selectedAssignment.id ? { ...item, status: "NEED_COLLECTION_REVIEW" } : item));
+    if (!response.ok || !payload?.success) { setProcessingMessage(payload?.message || "Không gửi được yêu cầu sửa."); return; }
+    setProcessingMessage(payload.message || "Đã gửi yêu cầu sửa cho PM duyệt.");
   };
 
   const handleSaveProcessedRecord = async (rawId: string) => {
@@ -3955,11 +3955,7 @@ function ProcessingPanel({ accessToken, profile, activeMember }: { accessToken?:
     review: sum.review + item.review,
     rejected: sum.rejected + item.rejected
   }), { input: 0, valid: 0, review: 0, rejected: 0 });
-  const selectedReturnToCollection = processingRecords.filter((record) => {
-    const rawId = String(record.raw.raw_id);
-    const draft = processingRecordDrafts[rawId] ?? createProcessingDraft(record);
-    return draft.overallStatus === "REVIEW" || draft.metadataQualityStatus === "REVIEW" || draft.imageQualityStatus === "REVIEW" || rawFieldCompleteness(record) < requiredRawFields.length;
-  }).length;
+  const selectedReturnToCollection = processingRecords.filter((record) => ["REVIEW", "REJECTED"].includes(String(record.processed?.overall_status ?? ""))).length;
   const processingFinalPathItems = [
     { file: "master_processed_v1.0.csv", source: "Tất cả bản processed đã lưu" },
     { file: "master_annotation_ready_v1.0.csv", source: "Chỉ nhận mẫu VALID" },
@@ -4097,6 +4093,7 @@ function ProcessingPanel({ accessToken, profile, activeMember }: { accessToken?:
             {processingPhase === "review" ? <Card className="p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-black text-slate-950">Kết luận mẫu</h3><p className="mt-1 text-sm font-semibold text-slate-500">VALID đi annotation-ready; REVIEW trả Thu thập/duyệt lại; REJECTED vào báo cáo loại.</p></div><Button onClick={() => handleSaveProcessedRecord(selectedRawId)} disabled={!canEditSelectedProcessing || processingSaveState[selectedRawId] === "saving"}>{processingSaveState[selectedRawId] === "saving" ? "Đang lưu..." : processingSaveState[selectedRawId] === "saved" ? "Đã lưu" : "Lưu bản processed"}</Button></div><div className="mt-4 grid gap-3 md:grid-cols-2"><label className="grid gap-1 text-xs font-bold text-slate-500">overall_status<select value={selectedDraft.overallStatus} onChange={(event) => updateProcessingDraft(selectedRawId, { overallStatus: event.target.value as ProcessingDraft["overallStatus"] })} className="h-10 rounded-lg border border-input bg-white px-3 text-sm font-semibold text-slate-800">{overallStatusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><label className="grid gap-1 text-xs font-bold text-slate-500">rejection_reason<select value={selectedDraft.rejectionReason} onChange={(event) => updateProcessingDraft(selectedRawId, { rejectionReason: event.target.value })} className="h-10 rounded-lg border border-input bg-white px-3 text-sm font-semibold text-slate-800"><option value="">Không loại</option>{REJECTION_REASONS.map((reason) => <option key={reason} value={reason}>{reason}</option>)}</select></label><ManualTextarea label="processing_note / decision_log" value={selectedDraft.processingNote} onChange={(value) => updateProcessingDraft(selectedRawId, { processingNote: value })} placeholder="Ghi quyết định xử lý, lý do review/reject hoặc điểm cần nhóm trưởng duyệt..." /></div>{processingPostSaveAction?.savedRawId === selectedRawId ? <div className="mt-4 rounded-2xl border border-emerald-100 bg-emerald-50 p-4"><b className="text-sm font-black text-emerald-800">Đã lưu raw này</b><p className="mt-1 text-xs font-semibold text-emerald-700">Bạn muốn làm tiếp raw kế tiếp hay quay về danh sách raw của batch?</p><div className="mt-3 flex flex-wrap gap-2"><Button onClick={handleContinueNextProcessingRaw} className="bg-emerald-600 text-white hover:bg-emerald-700">Làm raw tiếp theo</Button><Button onClick={handleBackToProcessingRawList} className="bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Về danh sách raw</Button></div></div> : null}<div className="mt-4 grid gap-2 md:grid-cols-3">{expectedReports.map((report) => <button key={report} type="button" onClick={() => downloadProcessingFile(report === "Processing_Summary" ? "summary" : report === "Rejection_Report" ? "rejection" : report === "Image_Report" ? "image-report" : report === "Deduplication_Report" ? "dedup" : "checklist")} className="rounded-2xl bg-slate-50 p-3 text-left text-xs font-bold text-slate-600 hover:bg-blue-50"><FileCheck2 className="mr-2 inline h-4 w-4 text-blue-600" />{report}</button>)}</div></Card> : null}
           </CardContent>
         </Card> : null}
+        {isProcessingMemberView && selectedAssignment && selectedReturnToCollection > 0 ? <Card className="border-amber-200 bg-amber-50/70 p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-black text-amber-950">Cần Role 1 sửa dữ liệu gốc?</h3><p className="mt-1 text-xs font-semibold leading-5 text-amber-800">Gửi yêu cầu cho PM duyệt. Hệ thống không sửa raw cũ; khi được duyệt sẽ cấp batch sửa 1 raw với raw_id mới.</p></div><Button onClick={handleReturnReviewToCollection} className="bg-amber-600 text-white hover:bg-amber-700">Gửi {selectedReturnToCollection} yêu cầu cho PM</Button></div></Card> : null}
       </section>
     </>
   );
