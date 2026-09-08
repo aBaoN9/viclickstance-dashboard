@@ -24,6 +24,12 @@ export type QcValidationIssue = {
   annotatorId?: string;
 };
 
+const MANUAL_QC_OVERRIDABLE_ISSUES = new Set(["ANNOTATION_TOO_FAST"]);
+
+export function isManualQcOverridableIssue(code: string) {
+  return MANUAL_QC_OVERRIDABLE_ISSUES.has(code);
+}
+
 export function qcBinary(value: unknown) {
   return value === true || value === 1 || value === "1" ? 1 : 0;
 }
@@ -115,6 +121,7 @@ export function buildQcAssessment(input: {
   const submissions = uniqueQcSubmissions(input.submissions);
   const required = requiredAnnotators(input.sampleId);
   const validationIssues = submissions.flatMap((submission) => validateQcSubmission(input.headline, submission));
+  const blockingValidationIssues = validationIssues.filter((issue) => !isManualQcOverridableIssue(issue.code));
   const disagreements = detectQcDisagreements(submissions);
   const hasEnough = submissions.length >= required;
   const needsAdjudication = disagreements.length > 0 || validationIssues.some((issue) => issue.severity === "CONFLICT");
@@ -123,10 +130,10 @@ export function buildQcAssessment(input: {
   else if (input.pendingReannotation) state = "WAITING_REANNOTATION";
   else if (!hasEnough) state = "WAITING_ANNOTATION";
   else if (input.openConflict || needsAdjudication) state = "CONFLICT";
-  else if (validationIssues.length || input.latestQcStatus === "REVIEW") state = "MANUAL_REVIEW";
   else if (input.resolvedConflict && input.hasDecision && input.latestQcStatus === "PASS") state = "ADJUDICATED";
   else if (input.latestQcStatus === "PASS") state = "QC_PASSED";
+  else if (validationIssues.length || input.latestQcStatus === "REVIEW") state = "MANUAL_REVIEW";
   else state = "CONSENSUS_READY";
-  const finalReady = input.dependencyOk && !input.pendingReannotation && hasEnough && input.latestQcStatus === "PASS" && !input.openConflict && (!input.resolvedConflict || input.hasDecision) && validationIssues.length === 0;
-  return { submissions, requiredAnnotators: required, submittedCount: submissions.length, hasEnough, validationIssues, disagreements, needsAdjudication, state, finalReady };
+  const finalReady = input.dependencyOk && !input.pendingReannotation && hasEnough && input.latestQcStatus === "PASS" && !input.openConflict && (!input.resolvedConflict || input.hasDecision) && blockingValidationIssues.length === 0 && disagreements.length === 0;
+  return { submissions, requiredAnnotators: required, submittedCount: submissions.length, hasEnough, validationIssues, blockingValidationIssues, disagreements, needsAdjudication, state, finalReady };
 }

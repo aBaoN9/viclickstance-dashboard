@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { loadQcWorkspaceData } from "@/lib/qc-data";
+import { isManualQcOverridableIssue } from "@/lib/qc-workflow";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 const schema = z.object({
@@ -63,10 +64,15 @@ export async function POST(request: Request) {
     if (parsed.data.action !== "PASS" && parsed.data.issueNote.trim().length < 5) return Response.json({ success: false, message: "Cần ghi lý do rõ ràng cho quyết định không PASS." }, { status: 400 });
     if (parsed.data.action === "PASS") {
       if (!sample.hasEnoughSubmissions) return Response.json({ success: false, message: "Mẫu chưa đủ annotator độc lập." }, { status: 400 });
-      if (sample.validationIssues.length || sample.disagreements.length) return Response.json({ success: false, message: "Mẫu còn lỗi tự động hoặc bất đồng; phải mở phân xử thay vì PASS." }, { status: 400 });
+      const blockingIssues = sample.validationIssues.filter((issue) => !isManualQcOverridableIssue(issue.code));
+      if (blockingIssues.length || sample.disagreements.length) return Response.json({ success: false, message: "Mẫu còn lỗi nhãn/evidence hoặc bất đồng; phải mở conflict hoặc gán lại thay vì PASS." }, { status: 400 });
       if (sample.conflictStatus === "OPEN") return Response.json({ success: false, message: "Mẫu còn conflict đang mở." }, { status: 400 });
       if (sample.conflictStatus === "RESOLVED" && !sample.decision) return Response.json({ success: false, message: "Conflict đã đóng nhưng chưa có quyết định phân xử." }, { status: 400 });
-      const { error } = await supabaseAdmin!.from("qc_reviews").insert({ sample_id: sample.sampleId, reviewer_id: auth.profile.id, qc_status: "PASS", issue_type: "MANUAL_QC_PASS", issue_note: parsed.data.issueNote.trim() || "PM đã kiểm tra và chấp nhận mẫu.", reviewed_at: new Date().toISOString() });
+      const overriddenWarnings = sample.validationIssues.filter((issue) => isManualQcOverridableIssue(issue.code));
+      const defaultNote = overriddenWarnings.length
+        ? `PM đã kiểm tra thủ công và chấp nhận mẫu; cảnh báo được xác nhận: ${[...new Set(overriddenWarnings.map((issue) => issue.code))].join(", ")}.`
+        : "PM đã kiểm tra và chấp nhận mẫu.";
+      const { error } = await supabaseAdmin!.from("qc_reviews").insert({ sample_id: sample.sampleId, reviewer_id: auth.profile.id, qc_status: "PASS", issue_type: overriddenWarnings.length ? "MANUAL_QC_OVERRIDE" : "MANUAL_QC_PASS", issue_note: parsed.data.issueNote.trim() || defaultNote, reviewed_at: new Date().toISOString() });
       if (error) throw new Error(error.message);
       await supabaseAdmin!.from("annotation_assignments").update({ status: "REVIEWED" }).eq("sample_id", sample.sampleId).eq("status", "SUBMITTED");
       return Response.json({ success: true, sampleId: sample.sampleId, message: "Đã PASS mẫu sau QC." });
@@ -86,4 +92,3 @@ export async function POST(request: Request) {
     return Response.json({ success: false, message: error instanceof Error ? error.message : "Không lưu được quyết định QC." }, { status: 500 });
   }
 }
-

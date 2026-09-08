@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { requireApiProfile } from "@/lib/api-auth";
 import { loadQcWorkspaceData } from "@/lib/qc-data";
 import { syncQualityControlReports } from "@/lib/qc-drive-sync";
+import { isManualQcOverridableIssue } from "@/lib/qc-workflow";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export async function POST(request: Request) {
@@ -18,16 +19,19 @@ export async function POST(request: Request) {
         skipped += 1;
         continue;
       }
-      if (sample.qcStatus === "REJECT") {
+      if (sample.qcStatus === "REJECT" || sample.qcStatus === "PASS") {
         skipped += 1;
         continue;
       }
       const issueCodes = [...sample.disagreements, ...sample.validationIssues.map((item) => item.code)];
       const requiresReview = issueCodes.length > 0;
+      const requiresConflict = sample.disagreements.length > 0 || sample.validationIssues.some((item) => !isManualQcOverridableIssue(item.code));
       const nextStatus = requiresReview ? "REVIEW" : "PASS";
       const issueType = requiresReview ? [...new Set(issueCodes)].join("+") : null;
       const issueNote = requiresReview
-        ? "Hệ thống phát hiện bất đồng, evidence không hợp lệ hoặc cờ review; PM phải phân xử theo Guide 03 §24–25."
+        ? requiresConflict
+          ? "Hệ thống phát hiện bất đồng, evidence không hợp lệ hoặc cờ review; PM phải phân xử theo Guide 03 §24–25."
+          : "Hệ thống phát hiện cảnh báo thời gian thao tác; PM được PASS sau khi kiểm tra thủ công nội dung và nhãn."
         : "Đủ annotator độc lập, nhãn và evidence đồng thuận; kiểm tra tự động đạt Guide 03 §25.";
       if (sample.qcStatus !== nextStatus || sample.issueType !== issueType) {
         const { error: reviewError } = await supabaseAdmin!.from("qc_reviews").insert({
@@ -41,7 +45,7 @@ export async function POST(request: Request) {
         if (reviewError) throw new Error(reviewError.message);
       }
       if (requiresReview) {
-        if (sample.conflictStatus !== "OPEN") {
+        if (requiresConflict && sample.conflictStatus !== "OPEN") {
           const { error: conflictError } = await supabaseAdmin!.from("conflict_cases").insert({
             sample_id: sample.sampleId,
             conflict_type: issueType || "MANUAL_REVIEW",
