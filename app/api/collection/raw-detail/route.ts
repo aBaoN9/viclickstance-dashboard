@@ -5,7 +5,9 @@ import { z } from "zod";
 import { fetchArticlePage } from "@/lib/article-page-fetch";
 import { requireApiProfile } from "@/lib/api-auth";
 import { acquireCollectionBatchSaveLock, CollectionSaveBusyError } from "@/lib/collection-save-lock";
+import { estimatedArticleWordCount, readableTextFromHtml } from "@/lib/collection-excerpt";
 import { normalizeGuideUrl, publicationMonthInVietnam } from "@/lib/collection-guide-validation";
+import { runCollectionHandoffCheck } from "@/lib/collection-handoff-check";
 import { withRawDriveManifestLock } from "@/lib/drive-manifest-lock";
 import { isGoogleDriveConfigured, rawDriveBasePath, syncCollectionRawToDrive } from "@/lib/google-drive";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -86,7 +88,7 @@ async function prepareImage(upload: NonNullable<z.infer<typeof patchSchema>["ima
 async function fetchHtml(url: string) {
   const page = await fetchArticlePage(url, { timeoutMs: 20000, maxHtmlChars: 2_000_000, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36" });
   if (page.httpStatus < 200 || page.httpStatus >= 400 || !page.html) throw new Error(`Không tải được HTML bài thay thế (HTTP ${page.httpStatus}).`);
-  return { content: gzipSync(Buffer.from(page.html, "utf8")), httpStatus: page.httpStatus };
+  return { content: gzipSync(Buffer.from(page.html, "utf8")), httpStatus: page.httpStatus, readableText: readableTextFromHtml(page.html) };
 }
 
 async function loadRaw(rawId: string) {
@@ -184,14 +186,14 @@ export async function PATCH(request: Request) {
 
     const now = new Date().toISOString();
     let htmlContent: Buffer | null = null;
-    let preparedImage: Awaited<ReturnType<typeof prepareImage>> | null = null;
+    let preparedImage: Awaited<ReturnType<typeof prepareImage>> | null = parsed.data.imageUpload ? await prepareImage(parsed.data.imageUpload) : null;
     if (articleChanged) {
+      if (!preparedImage) return Response.json({ success: false, message: "Thay bài bắt buộc có ảnh chính đã xử lý hợp lệ." }, { status: 400 });
       const fetched = await fetchHtml(articleUrl);
       htmlContent = fetched.content;
-      preparedImage = await prepareImage(parsed.data.imageUpload!);
       const currentNote = textValue(rawPayload.collection_note ?? currentRaw.collection_note);
       Object.assign(rawPayload, {
-        article_url: articleUrl, canonical_url: canonicalUrl, body_word_count: wordCount(rawPayload.body_excerpt_raw ?? currentRaw.body_excerpt_raw),
+        article_url: articleUrl, canonical_url: canonicalUrl, body_word_count: estimatedArticleWordCount(null, fetched.readableText),
         crawl_datetime_iso: now, thumbnail_url: cleanString(parsed.data.image.image_url ?? rawPayload.thumbnail_url),
         image_file_name: `${rawId}.${preparedImage.extension}`, html_file_name: currentRaw.html_file_name || `${rawId}.html.gz`,
         http_status: fetched.httpStatus, page_status: normalizePageStatus(rawPayload.page_status ?? "valid"), article_type: normalizeArticleType(rawPayload.article_type ?? currentRaw.article_type),
@@ -200,7 +202,7 @@ export async function PATCH(request: Request) {
       });
       if (!textValue(rawPayload.headline_raw) || !textValue(rawPayload.lead_raw) || !textValue(rawPayload.body_excerpt_raw) || !textValue(rawPayload.thumbnail_url)) return Response.json({ success: false, message: "Bài thay thế phải có headline, lead, body excerpt và URL ảnh chính." }, { status: 400 });
     } else Object.assign(rawPayload, { updated_at: now });
-    if (Object.prototype.hasOwnProperty.call(rawPayload, "body_excerpt_raw")) rawPayload.body_word_count = wordCount(rawPayload.body_excerpt_raw);
+    if (preparedImage) rawPayload.image_file_name = `${rawId}.${preparedImage.extension}`;
     if (!rawPayload.publish_datetime_raw && rawPayload.publish_datetime_iso) rawPayload.publish_datetime_raw = rawPayload.publish_datetime_iso;
     if (!rawPayload.publish_datetime_iso && rawPayload.publish_datetime_raw) rawPayload.publish_datetime_iso = rawPayload.publish_datetime_raw;
 
@@ -208,8 +210,11 @@ export async function PATCH(request: Request) {
     const imagePayload = pickEditable(parsed.data.image, editableImageFields, new Set(["image_width", "image_height", "file_size_bytes"]), new Set(["is_main_image", "is_placeholder"]));
     const logPayload = pickEditable(parsed.data.crawlLog, editableLogFields, new Set(["http_status", "retry_count", "elapsed_ms"]));
     if (imagePayload.image_url) rawPayload.thumbnail_url = imagePayload.image_url;
+    if (preparedImage) {
+      Object.assign(imagePayload, { image_url: cleanString(parsed.data.image.image_url ?? rawPayload.thumbnail_url ?? currentRaw.thumbnail_url), local_image_path: `${driveBasePath}/images/${rawPayload.image_file_name}`, image_extension: preparedImage.extension, mime_type: preparedImage.mimeType, image_width: preparedImage.width, image_height: preparedImage.height, file_size_bytes: preparedImage.fileSizeBytes, sha256: preparedImage.sha256, download_status: preparedImage.downloadStatus, is_main_image: 1, is_placeholder: 0, image_note: cleanString(imagePayload.image_note) ?? (articleChanged ? `Ảnh mới khi thay bài ${now}.` : `Ảnh được thay thủ công ${now}.`), updated_at: now });
+      rawPayload.thumbnail_url = imagePayload.image_url;
+    }
     if (articleChanged && preparedImage) {
-      Object.assign(imagePayload, { image_url: cleanString(parsed.data.image.image_url ?? rawPayload.thumbnail_url), local_image_path: `${driveBasePath}/images/${rawPayload.image_file_name}`, image_extension: preparedImage.extension, mime_type: preparedImage.mimeType, image_width: preparedImage.width, image_height: preparedImage.height, file_size_bytes: preparedImage.fileSizeBytes, sha256: preparedImage.sha256, download_status: preparedImage.downloadStatus, is_main_image: 1, is_placeholder: 0, image_note: cleanString(imagePayload.image_note) ?? `Ảnh mới khi thay bài ${now}.`, updated_at: now });
       Object.assign(logPayload, { requested_url: articleUrl, final_url: canonicalUrl, request_datetime: now, http_status: rawPayload.http_status, retry_count: 0, content_type: "text/html", error_type: null, error_message: null, crawler_version: cleanString(logPayload.crawler_version) ?? "manual-replacement-v1" });
     }
 
@@ -243,7 +248,7 @@ export async function PATCH(request: Request) {
         },
         imageUpload: preparedImage ? { base64: preparedImage.base64, mimeType: preparedImage.mimeType } : null, htmlContent,
         backup: { raw: oldRaw, image: oldImage, crawlLog: oldLog }, changedBy: profileCode || auth.profile.id,
-        changeReason: articleChanged ? parsed.data.replacementReason.trim() : "Sửa metadata raw trước khi handoff"
+        changeReason: articleChanged ? parsed.data.replacementReason.trim() : preparedImage ? "Thay ảnh raw trước khi handoff" : "Sửa metadata raw trước khi handoff"
       }));
       let driveStatusWarning = "";
       try {
@@ -253,7 +258,8 @@ export async function PATCH(request: Request) {
       }
       const refreshed = await loadRaw(rawId);
       const refreshedRelated = await loadRelated(rawId);
-      return Response.json({ success: true, replacement: articleChanged, backupPath: drive.backupPath, driveStatusWarning, message: articleChanged ? `Đã thay bài cho ${rawId}, giữ nguyên raw_id và đồng bộ Supabase/Drive.` : `Đã sửa ${rawId} và đồng bộ Supabase/Drive.`, raw: refreshed.data, image: refreshedRelated.image, crawlLog: refreshedRelated.crawlLog });
+      const handoff = await runCollectionHandoffCheck(currentRaw.crawl_batch_id).catch(() => null);
+      return Response.json({ success: true, replacement: articleChanged, imageReplacement: Boolean(preparedImage), backupPath: drive.backupPath, driveStatusWarning, handoff, message: articleChanged ? `Đã thay bài cho ${rawId}, giữ nguyên raw_id và đồng bộ Supabase/Drive.` : preparedImage ? `Đã thay ảnh cho ${rawId}, cập nhật image_manifest và đồng bộ Drive.` : `Đã sửa ${rawId} và đồng bộ Supabase/Drive.`, raw: refreshed.data, image: refreshedRelated.image, crawlLog: refreshedRelated.crawlLog });
     } catch (driveError) {
       await rollback();
       return Response.json({ success: false, code: "RAW_DRIVE_SYNC_FAILED", message: "Drive đồng bộ thất bại nên Supabase đã rollback về bản cũ. Không có raw_id nào bị đổi.", detail: driveError instanceof Error ? driveError.message : String(driveError) }, { status: 502 });

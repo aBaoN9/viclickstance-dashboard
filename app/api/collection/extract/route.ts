@@ -1,5 +1,6 @@
 import { requireApiProfile } from "@/lib/api-auth";
 import { fetchArticlePage } from "@/lib/article-page-fetch";
+import { estimatedArticleWordCount, normalizeBodyExcerpt } from "@/lib/collection-excerpt";
 import { OFFICIAL_SOURCES } from "@/lib/viclickstance-schema";
 
 export const runtime = "nodejs";
@@ -173,13 +174,19 @@ export async function POST(request: Request) {
     const publishIso = normalizeDate(firstString(aiResult.values.publish_datetime_iso, aiResult.values.publish_datetime_raw, snapshot.metadata.article_published_time, snapshot.metadata.pubdate, snapshot.metadata.publishdate, snapshot.metadata.date));
     const updatedIso = normalizeDate(firstString(aiResult.values.updated_datetime_iso, snapshot.metadata.article_modified_time, snapshot.metadata.lastmod));
 
+    const headlineRaw = firstString(aiResult.values.headline_raw, snapshot.metadata.og_title, snapshot.metadata.twitter_title, snapshot.metadata.title);
+    const leadRaw = firstString(aiResult.values.lead_raw, snapshot.metadata.description, snapshot.metadata.og_description, snapshot.metadata.twitter_description);
+    const bodyExcerptRaw = normalizeBodyExcerpt(firstString(aiResult.values.body_excerpt_raw, snapshot.text), { headline: headlineRaw, lead: leadRaw });
+    const bodyWordCount = estimatedArticleWordCount(aiResult.values.body_word_count, snapshot.text);
+    if (bodyExcerptRaw && bodyExcerptRaw.length < 500) warnings.push(`body_excerpt_raw chỉ có ${bodyExcerptRaw.length} ký tự; cần kiểm tra bài có thực sự ngắn hay bộ trích xuất bỏ sót nội dung.`);
+
     Object.assign(safeValues, compactValues({
       canonicalUrl: firstString(snapshot.metadata.canonical_url, snapshot.metadata.og_url, aiResult.values.canonical_url, snapshot.finalUrl, normalizedUrl),
       finalUrl: firstString(snapshot.finalUrl, aiResult.values.final_url, normalizedUrl),
-      headlineRaw: firstString(aiResult.values.headline_raw, snapshot.metadata.og_title, snapshot.metadata.twitter_title, snapshot.metadata.title),
-      leadRaw: firstString(aiResult.values.lead_raw, snapshot.metadata.description, snapshot.metadata.og_description, snapshot.metadata.twitter_description),
-      bodyExcerptRaw: firstString(aiResult.values.body_excerpt_raw, snapshot.text.slice(0, 500)),
-      bodyWordCount: wordCount(firstString(aiResult.values.body_excerpt_raw, snapshot.text)),
+      headlineRaw,
+      leadRaw,
+      bodyExcerptRaw,
+      bodyWordCount: String(bodyWordCount),
       categoryRaw: firstString(aiResult.values.category_raw, snapshot.metadata.article_section, snapshot.metadata.section),
       subcategoryRaw: firstString(aiResult.values.subcategory_raw),
       publishDatetimeRaw: firstString(aiResult.values.publish_datetime_raw, snapshot.metadata.article_published_time, snapshot.metadata.pubdate, snapshot.metadata.publishdate, snapshot.metadata.date),
@@ -424,7 +431,8 @@ Yêu cầu bắt buộc:
 - Field không tìm thấy để chuỗi rỗng "".
 - headline_raw phải là tiêu đề gốc đúng như bài báo, không sửa chữ.
 - lead_raw là sapo/đoạn mở đầu nếu có.
-- body_excerpt_raw là đoạn nội dung đại diện, tối đa khoảng 500 ký tự.
+- body_excerpt_raw phải chép nguyên văn 500–1.000 ký tự đầu của phần thân bài. Không tóm tắt, không diễn đạt lại, không lấy menu, breadcrumb, caption ảnh, bài liên quan hoặc phần lặp lại lead_raw. Nếu toàn bộ thân bài ngắn hơn 500 ký tự thì lấy toàn bộ phần có thật.
+- body_word_count là số từ ước tính của toàn bộ nội dung bài, không phải số từ riêng của body_excerpt_raw.
 - publish_datetime_iso và updated_datetime_iso dùng ISO-8601 nếu xác định được.
 - paywall_flag và sponsored_flag dùng "0" hoặc "1"; nếu nghi ngờ nhưng chưa chắc ghi "review".
 - author_raw chỉ lấy byline/tác giả/đơn vị đăng hiển thị cạnh bài, ví dụ tên người, "Ban Thời sự", "Theo Reuters".

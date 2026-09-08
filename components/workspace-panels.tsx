@@ -1212,9 +1212,9 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     }
     if (isReplacingArticle && !window.confirm(`Thay bài cho ${selectedSavedRecord.raw.raw_id}? raw_id, nguồn, tháng và category vẫn được giữ nguyên; bản cũ sẽ được backup trên Drive.`)) return;
     setIsSavingSavedRecordEdit(true);
-    setSavedRecordEditMessage(isReplacingArticle ? "Đang tải bài mới, backup bản cũ và đồng bộ Drive..." : "Đang lưu chỉnh sửa và đồng bộ Drive...");
+    setSavedRecordEditMessage(isReplacingArticle ? "Đang tải bài mới, backup bản cũ và đồng bộ Drive..." : savedRecordReplacementImage ? "Đang xử lý ảnh mới, cập nhật manifest và đồng bộ Drive..." : "Đang lưu chỉnh sửa và đồng bộ Drive...");
     try {
-      const imageUpload = isReplacingArticle && savedRecordReplacementImage ? {
+      const imageUpload = savedRecordReplacementImage ? {
         base64: await fileToBase64(savedRecordReplacementImage),
         mimeType: savedRecordReplacementImage.type || "application/octet-stream",
         originalName: savedRecordReplacementImage.name
@@ -2658,6 +2658,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
                 <EditableSavedRawField label="image_url" value={savedRecordDraft.image_url} onChange={(value) => updateSavedRecordDraft("image_url", value)} wide />
                 <EditableSavedRawField label="download_status" value={savedRecordDraft.download_status} onChange={(value) => updateSavedRecordDraft("download_status", value)} />
                 <EditableSavedRawField label="image_note" value={savedRecordDraft.image_note} onChange={(value) => updateSavedRecordDraft("image_note", value)} wide />
+                {!selectedSavedRecordReplacingArticle ? <label className="grid gap-1 text-xs font-bold text-slate-600 md:col-span-2"><span className="uppercase tracking-wide">Tải ảnh thay thế</span><input key={savedRecordReplacementInputKey} type="file" accept="image/jpeg,image/png,image/webp,image/avif,.jpg,.jpeg,.png,.webp,.avif" onChange={(event) => setSavedRecordReplacementImage(event.target.files?.[0] ?? null)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700" /><span className="font-semibold normal-case text-slate-500">{savedRecordReplacementImage ? `${savedRecordReplacementImage.name} · ${Math.max(1, Math.round(savedRecordReplacementImage.size / 1024))} KB` : "Không bắt buộc. Chọn file khi ảnh cũ sai hoặc manifest chưa cập nhật; AVIF sẽ được chuyển sang JPG."}</span></label> : null}
               </div> : <div className="mt-3 grid gap-3 md:grid-cols-2">
                 <ReadonlyRawField label="image_file_name" value={selectedSavedRecord.raw.image_file_name} />
                 <ReadonlyRawField label="local_image_path" value={selectedSavedRecord.image?.local_image_path} />
