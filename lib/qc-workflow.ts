@@ -17,6 +17,14 @@ export type QcSubmissionInput = {
   submittedAt?: string | null;
 };
 
+export type QcAdjudicationDecisionInput = {
+  finalClickbaitLabel: unknown;
+  finalStrategyLabels: Partial<Record<QcStrategyKey, unknown>> | null;
+  clickbaitEvidence: string;
+  strategyEvidence: string;
+  decisionNote: string;
+};
+
 export type QcValidationIssue = {
   code: string;
   message: string;
@@ -107,6 +115,27 @@ export function detectQcDisagreements(submissions: QcSubmissionInput[]) {
   return conflicts;
 }
 
+function isBinaryLabel(value: unknown) {
+  return value === 0 || value === 1 || value === "0" || value === "1" || value === false || value === true;
+}
+
+export function validateQcAdjudicationDecision(headline: string, decision: QcAdjudicationDecisionInput): QcValidationIssue[] {
+  const issues: QcValidationIssue[] = [];
+  if (!isBinaryLabel(decision.finalClickbaitLabel)) issues.push({ code: "INVALID_FINAL_CLICKBAIT_LABEL", message: "Nhãn clickbait cuối phải là 0 hoặc 1.", severity: "CONFLICT" });
+  for (const key of QC_STRATEGY_KEYS) {
+    if (!isBinaryLabel(decision.finalStrategyLabels?.[key])) issues.push({ code: "INVALID_FINAL_STRATEGY_" + key, message: "Nhãn " + key + " cuối phải là 0 hoặc 1.", severity: "CONFLICT" });
+  }
+  const clickbaitLabel = qcBinary(decision.finalClickbaitLabel);
+  const positiveStrategies = QC_STRATEGY_KEYS.filter((key) => qcBinary(decision.finalStrategyLabels?.[key]) === 1);
+  if (clickbaitLabel === 1 && !decision.clickbaitEvidence.trim()) issues.push({ code: "MISSING_FINAL_CLICKBAIT_EVIDENCE", message: "Clickbait cuối bằng 1 nhưng thiếu evidence.", severity: "CONFLICT" });
+  if (positiveStrategies.length && !decision.strategyEvidence.trim()) issues.push({ code: "MISSING_FINAL_STRATEGY_EVIDENCE", message: "Có strategy cuối bằng 1 nhưng thiếu evidence.", severity: "CONFLICT" });
+  if (!positiveStrategies.length && decision.strategyEvidence.trim()) issues.push({ code: "ORPHAN_FINAL_STRATEGY_EVIDENCE", message: "Không có strategy cuối bằng 1 nhưng vẫn có evidence.", severity: "CONFLICT" });
+  if (decision.clickbaitEvidence.trim() && !evidenceAppearsInHeadline(headline, decision.clickbaitEvidence)) issues.push({ code: "FINAL_CLICKBAIT_EVIDENCE_NOT_IN_HEADLINE", message: "Clickbait evidence cuối không nằm trong headline.", severity: "CONFLICT" });
+  if (decision.strategyEvidence.trim() && !evidenceAppearsInHeadline(headline, decision.strategyEvidence)) issues.push({ code: "FINAL_STRATEGY_EVIDENCE_NOT_IN_HEADLINE", message: "Strategy evidence cuối không nằm trong headline.", severity: "CONFLICT" });
+  if (decision.decisionNote.trim().length < 5) issues.push({ code: "MISSING_FINAL_DECISION_REASON", message: "Quyết định phân xử thiếu lý do đủ rõ.", severity: "CONFLICT" });
+  return issues;
+}
+
 export function buildQcAssessment(input: {
   sampleId: string;
   headline: string;
@@ -114,7 +143,7 @@ export function buildQcAssessment(input: {
   latestQcStatus: "PASS" | "REVIEW" | "REJECT" | null;
   openConflict: boolean;
   resolvedConflict: boolean;
-  hasDecision: boolean;
+  decision?: QcAdjudicationDecisionInput | null;
   dependencyOk: boolean;
   pendingReannotation?: boolean;
 }) {
@@ -125,15 +154,19 @@ export function buildQcAssessment(input: {
   const disagreements = detectQcDisagreements(submissions);
   const hasEnough = submissions.length >= required;
   const needsAdjudication = disagreements.length > 0 || validationIssues.some((issue) => issue.severity === "CONFLICT");
+  const adjudicationIssues = input.decision ? validateQcAdjudicationDecision(input.headline, input.decision) : input.resolvedConflict ? [{ code: "MISSING_ADJUDICATION_DECISION", message: "Conflict đã đóng nhưng thiếu quyết định phân xử.", severity: "CONFLICT" as const }] : [];
+  const validAdjudication = input.resolvedConflict && Boolean(input.decision) && adjudicationIssues.length === 0;
   let state: QcState;
   if (input.latestQcStatus === "REJECT" || !input.dependencyOk) state = "REJECTED";
   else if (input.pendingReannotation) state = "WAITING_REANNOTATION";
   else if (!hasEnough) state = "WAITING_ANNOTATION";
-  else if (input.openConflict || needsAdjudication) state = "CONFLICT";
-  else if (input.resolvedConflict && input.hasDecision && input.latestQcStatus === "PASS") state = "ADJUDICATED";
+  else if (input.openConflict) state = "CONFLICT";
+  else if (input.resolvedConflict) state = validAdjudication && input.latestQcStatus === "PASS" ? "ADJUDICATED" : "CONFLICT";
+  else if (needsAdjudication) state = "CONFLICT";
   else if (input.latestQcStatus === "PASS") state = "QC_PASSED";
   else if (validationIssues.length || input.latestQcStatus === "REVIEW") state = "MANUAL_REVIEW";
   else state = "CONSENSUS_READY";
-  const finalReady = input.dependencyOk && !input.pendingReannotation && hasEnough && input.latestQcStatus === "PASS" && !input.openConflict && (!input.resolvedConflict || input.hasDecision) && blockingValidationIssues.length === 0 && disagreements.length === 0;
-  return { submissions, requiredAnnotators: required, submittedCount: submissions.length, hasEnough, validationIssues, blockingValidationIssues, disagreements, needsAdjudication, state, finalReady };
+  const unresolvedChecksPassed = !input.resolvedConflict && blockingValidationIssues.length === 0 && disagreements.length === 0;
+  const finalReady = input.dependencyOk && !input.pendingReannotation && hasEnough && input.latestQcStatus === "PASS" && !input.openConflict && (validAdjudication || unresolvedChecksPassed);
+  return { submissions, requiredAnnotators: required, submittedCount: submissions.length, hasEnough, validationIssues, blockingValidationIssues, adjudicationIssues, validAdjudication, disagreements, needsAdjudication, state, finalReady };
 }

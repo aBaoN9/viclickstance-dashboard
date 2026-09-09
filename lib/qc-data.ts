@@ -33,6 +33,17 @@ function codeFromProfile(profile: AnyRow | null | undefined) {
   return profile?.full_name?.match(/^([A-Z]\d{2})\b/i)?.[1]?.toUpperCase() ?? profile?.full_name ?? "--";
 }
 
+function objectValue(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+    } catch {}
+  }
+  return {};
+}
+
 export async function loadQcWorkspaceData() {
   if (!supabaseAdmin) throw new Error("Thiếu cấu hình Supabase server.");
   const [samples, rawRows, assignments, submissions, reviews, conflicts, decisions, runs, batches, projectBatches] = await Promise.all([
@@ -83,8 +94,18 @@ export async function loadQcWorkspaceData() {
     const latestQc = (reviewsBySample.get(sample.sample_id) ?? [])[0] ?? null;
     const sampleConflicts = conflictsBySample.get(sample.sample_id) ?? [];
     const openConflict = sampleConflicts.find((item) => item.status === "OPEN") ?? null;
-    const resolvedConflict = sampleConflicts.find((item) => item.status === "RESOLVED") ?? null;
+    const resolvedConflicts = sampleConflicts.filter((item) => item.status === "RESOLVED");
+    const resolvedConflict = resolvedConflicts.find((item) => (decisionsByConflict.get(item.id) ?? []).length > 0) ?? resolvedConflicts[0] ?? null;
     const decision = resolvedConflict ? (decisionsByConflict.get(resolvedConflict.id) ?? [])[0] ?? null : null;
+    const finalStrategyLabels = objectValue(decision?.final_strategy_labels);
+    const finalEvidence = objectValue(decision?.final_evidence);
+    const normalizedDecision = decision ? {
+      finalClickbaitLabel: decision.final_clickbait_label,
+      finalStrategyLabels,
+      clickbaitEvidence: typeof finalEvidence.clickbaitEvidence === "string" ? finalEvidence.clickbaitEvidence : "",
+      strategyEvidence: typeof finalEvidence.strategyEvidence === "string" ? finalEvidence.strategyEvidence : "",
+      decisionNote: typeof decision.decision_note === "string" ? decision.decision_note : ""
+    } : null;
     const pendingReannotation = sampleAssignments.some((item) => item.assignment_note?.includes("qc_reannotation=true") && !["SUBMITTED", "REVIEWED"].includes(item.status));
     const raw = rawById.get(sample.raw_id);
     const run = runById.get(sample.processing_run_id);
@@ -97,7 +118,7 @@ export async function loadQcWorkspaceData() {
       latestQcStatus: latestQc?.qc_status ?? null,
       openConflict: Boolean(openConflict),
       resolvedConflict: Boolean(resolvedConflict),
-      hasDecision: Boolean(decision),
+      decision: normalizedDecision,
       dependencyOk: Boolean(raw && sample.processing_run_id),
       pendingReannotation
     });
@@ -129,7 +150,9 @@ export async function loadQcWorkspaceData() {
       requiredAnnotators: assessment.requiredAnnotators,
       submittedCount: assessment.submittedCount,
       hasEnoughSubmissions: assessment.hasEnough,
-      validationIssues: assessment.validationIssues,
+      validationIssues: [...assessment.validationIssues, ...assessment.adjudicationIssues],
+      adjudicationIssues: assessment.adjudicationIssues,
+      validAdjudication: assessment.validAdjudication,
       disagreements: assessment.disagreements,
       state: assessment.state,
       qcStatus: latestQc?.qc_status ?? null,
