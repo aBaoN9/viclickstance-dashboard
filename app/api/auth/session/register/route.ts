@@ -30,8 +30,8 @@ export async function POST(request: Request) {
     return Response.json({ success: false, message: "Tài khoản chưa được cấp quyền." }, { status: 403 });
   }
 
-  if (isSingleSessionExempt(profile.role)) {
-    return Response.json({ success: true, exempt: true, message: "Tài khoản PM được phép dùng nhiều phiên." });
+  if (isSingleSessionExempt(profile.role, userData.user.email)) {
+    return Response.json({ success: true, exempt: true, message: profile.role === "PROJECT_MANAGER" ? "Tài khoản PM được phép dùng nhiều phiên." : "Tài khoản C03 được miễn kiểm tra phiên để chạy công cụ thu thập." });
   }
 
   const sessionId = sessionIdFromAccessToken(token);
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
   });
   if (updateError) return Response.json({ success: false, message: updateError.message }, { status: 500 });
 
-  const sessionLimit = sessionLimitForRole(profile.role) ?? 1;
+  const sessionLimit = sessionLimitForRole(profile.role, userData.user.email) ?? 1;
 
   return Response.json({
     success: true,

@@ -4,6 +4,7 @@ import type { AppRole } from "@/lib/auth-roles";
 const ACTIVE_SESSION_METADATA_KEY = "viclickstance_active_session_id";
 const SESSION_CLAIMED_AT_METADATA_KEY = "viclickstance_session_claimed_at";
 const ACTIVE_SESSIONS_METADATA_KEY = "viclickstance_active_sessions";
+const SESSION_EXEMPT_EMAILS = new Set(["c03@vcs.vn"]);
 
 type ActiveSession = {
   id: string;
@@ -25,12 +26,12 @@ export function sessionIdFromAccessToken(token: string) {
   }
 }
 
-export function isSingleSessionExempt(role: AppRole) {
-  return role === "PROJECT_MANAGER";
+export function isSingleSessionExempt(role: AppRole, email?: string | null) {
+  return role === "PROJECT_MANAGER" || SESSION_EXEMPT_EMAILS.has(email?.trim().toLowerCase() ?? "");
 }
 
-export function sessionLimitForRole(role: AppRole) {
-  if (isSingleSessionExempt(role)) return null;
+export function sessionLimitForRole(role: AppRole, email?: string | null) {
+  if (isSingleSessionExempt(role, email)) return null;
   return role === "COLLECTION_MEMBER" ? 2 : 1;
 }
 
@@ -67,7 +68,7 @@ function activeSessionsFromUser(user: User): ActiveSession[] {
 
 export function sessionMetadata(user: User, sessionId: string, role: AppRole) {
   const claimedAt = new Date().toISOString();
-  const sessionLimit = sessionLimitForRole(role);
+  const sessionLimit = sessionLimitForRole(role, user.email);
   const sessions = [
     ...activeSessionsFromUser(user).filter((session) => session.id !== sessionId),
     { id: sessionId, claimedAt }
@@ -86,7 +87,7 @@ export function sessionMetadata(user: User, sessionId: string, role: AppRole) {
 }
 
 export function isActiveUserSession(token: string, user: User, role: AppRole) {
-  const sessionLimit = sessionLimitForRole(role);
+  const sessionLimit = sessionLimitForRole(role, user.email);
   if (sessionLimit === null) return true;
   const activeSessions = activeSessionsFromUser(user).slice(-sessionLimit);
   if (!activeSessions.length) return true;
