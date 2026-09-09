@@ -153,6 +153,29 @@
     .sidebar-icon-stack { align-content: start; }
   }
 
+  @media (min-width: 1600px) {
+    .pm-quality-wide-shell {
+      max-width: none;
+      grid-template-columns: 15.5rem minmax(0, 1fr);
+      gap: 1rem;
+      padding: 1rem;
+    }
+
+    .pm-quality-wide-shell > .sidebar-mobile,
+    .pm-quality-wide-shell > .dashboard-main {
+      height: calc(100dvh - 2rem);
+    }
+
+    .pm-quality-wide-shell > .sidebar-mobile {
+      top: 1rem;
+    }
+
+    .pm-quality-wide-shell > .dashboard-main {
+      overflow-x: hidden;
+      padding-right: 0;
+    }
+  }
+
   @media (min-width: 1024px) and (max-width: 1279px) {
     .dashboard-shell { grid-template-columns: 5.5rem minmax(0, 1fr); gap: .85rem; padding: .85rem; }
     .dashboard-shell > .sidebar-mobile,
