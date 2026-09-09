@@ -1,5 +1,5 @@
 import { isAppRole } from "@/lib/auth-roles";
-import { isSingleSessionExempt, sessionIdFromAccessToken, sessionMetadata } from "@/lib/auth-session";
+import { isSingleSessionExempt, sessionIdFromAccessToken, sessionLimitForRole, sessionMetadata } from "@/lib/auth-session";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 function getBearerToken(request: Request) {
@@ -38,13 +38,18 @@ export async function POST(request: Request) {
   if (!sessionId) return Response.json({ success: false, message: "Không xác định được session_id." }, { status: 400 });
 
   const { error: updateError } = await supabaseAdmin.auth.admin.updateUserById(userData.user.id, {
-    app_metadata: sessionMetadata(userData.user, sessionId)
+    app_metadata: sessionMetadata(userData.user, sessionId, profile.role)
   });
   if (updateError) return Response.json({ success: false, message: updateError.message }, { status: 500 });
+
+  const sessionLimit = sessionLimitForRole(profile.role) ?? 1;
 
   return Response.json({
     success: true,
     exempt: false,
-    message: "Phiên mới đã được kích hoạt; các phiên cũ sẽ bị khóa thao tác và tự đăng xuất."
+    maxSessions: sessionLimit,
+    message: sessionLimit === 1
+      ? "Phiên mới đã được kích hoạt; phiên cũ sẽ bị khóa thao tác và tự đăng xuất."
+      : `Phiên đã được kích hoạt. Tài khoản được dùng tối đa ${sessionLimit} phiên; phiên cũ nhất sẽ bị thay thế khi vượt giới hạn.`
   });
 }
