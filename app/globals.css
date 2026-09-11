@@ -199,6 +199,78 @@
     .mobile-stack { @apply grid-cols-1; }
     .stat-card { grid-template-columns: 1fr !important; }
     .stat-card strong { font-size: clamp(1.12rem, 8vw, 1.48rem); }
+
+    .annotation-member-compact-shell {
+      display: block;
+      min-height: 100dvh;
+      max-width: none;
+      padding: 0;
+    }
+
+    .annotation-member-compact-shell > .sidebar-mobile,
+    .annotation-member-compact-shell .dashboard-main > header,
+    .annotation-member-compact-shell .annotation-member-hero,
+    .annotation-member-compact-shell .annotation-member-sidebar,
+    .annotation-member-compact-shell .dashboard-main > footer,
+    .annotation-member-compact-shell > [data-action="open-user-panel"] {
+      display: none;
+    }
+
+    .annotation-member-compact-shell .dashboard-main {
+      display: block;
+      height: 100dvh;
+      overflow: hidden;
+      padding: 0;
+    }
+
+    .annotation-member-compact-shell .annotation-member-layout {
+      display: block;
+      height: 100dvh;
+    }
+
+    .annotation-member-compact-shell .annotation-member-workspace {
+      height: 100dvh;
+      overflow: hidden;
+      border: 0;
+      border-radius: 0;
+      background: rgba(248, 250, 252, .98);
+      box-shadow: none;
+    }
+
+    .annotation-member-compact-shell .annotation-mobile-toolbar {
+      display: grid;
+      gap: .45rem;
+      border-bottom: 1px solid rgb(226 232 240);
+      background: rgba(255,255,255,.96);
+      padding: .55rem .65rem .5rem;
+      backdrop-filter: blur(16px);
+    }
+
+    .annotation-member-compact-shell .annotation-member-card-header {
+      display: none;
+    }
+
+    .annotation-member-compact-shell .annotation-member-card-content {
+      height: calc(100dvh - 7.55rem);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: .55rem .65rem calc(.4rem + env(safe-area-inset-bottom));
+    }
+
+    .annotation-member-compact-shell .annotation-mobile-label {
+      display: grid;
+      min-height: 100%;
+      align-content: start;
+      gap: .45rem;
+    }
+
+    .annotation-member-compact-shell .annotation-mobile-actions {
+      position: sticky;
+      bottom: calc(-.4rem - env(safe-area-inset-bottom));
+      z-index: 10;
+      margin-top: auto;
+      padding-bottom: calc(.5rem + env(safe-area-inset-bottom));
+    }
   }
 }
 

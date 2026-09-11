@@ -501,7 +501,11 @@ export function WorkspaceShell() {
   if (!session || !profile || !effectiveProfile) return <AuthScreen message={authMessage} sessionEmail={authUser?.email} isLoading={authStatus === "booting"} onSignIn={handleSignIn} onSignOut={session ? handleSignOut : undefined} />;
 
   return (
-    <div className={cn("dashboard-shell", profile.role === "PROJECT_MANAGER" && activeSection === "quality-control" && "pm-quality-wide-shell")}>
+    <div className={cn(
+      "dashboard-shell",
+      profile.role === "PROJECT_MANAGER" && activeSection === "quality-control" && "pm-quality-wide-shell",
+      profile.role === "ANNOTATION_MEMBER" && activeSection === "annotation" && "annotation-member-compact-shell"
+    )}>
       <AppSidebar activeSection={activeSection} onSectionChange={handleSectionChange} onOpenUserPanel={() => setIsUserPanelOpen(true)} onSignOut={handleSignOut} profile={{ ...effectiveProfile, email: authUser?.email }} tabs={visibleTabs} />
       <main ref={mainRef} className={cn("dashboard-main reference-scrollbar grid min-w-0 content-start gap-5", isFitSection && "fit-main", activeSection === "dashboard" && "dashboard-fit-main")}>
         <DashboardHeader

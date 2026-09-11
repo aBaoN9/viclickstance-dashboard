@@ -4569,9 +4569,9 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
 
   return (
     <>
-      <PanelHero section="annotation" />
-      <section className="grid gap-4 xl:grid-cols-[18rem_minmax(0,1fr)]">
-        <Card>
+      <div className="annotation-member-hero"><PanelHero section="annotation" /></div>
+      <section className="annotation-member-layout grid gap-4 xl:grid-cols-[18rem_minmax(0,1fr)]">
+        <Card className="annotation-member-sidebar">
           <CardHeader>
             <CardTitle>Gán nhãn</CardTitle>
             {annotationMember ? <p className="mt-2 text-xs font-semibold text-slate-500">Tài khoản: {annotationMember.code} · {annotationMember.name}</p> : null}
@@ -4583,15 +4583,28 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="items-center justify-between gap-3 md:flex">
+        <Card className="annotation-member-workspace">
+          <div className="annotation-mobile-toolbar hidden">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <b className="block truncate text-sm text-slate-950">Role 3 · Gán nhãn</b>
+                <span className="block truncate text-[10px] font-semibold text-slate-500">{annotationMember ? `${annotationMember.code} · ${annotationMember.name}` : "Chế độ compact"}</span>
+              </div>
+              <Button type="button" size="sm" onClick={handleClaimRandom} disabled={!canAnnotate || isAnnotationSaving || isAnnotationLoading} className="h-9 min-h-9 shrink-0 bg-violet-600 px-3 text-xs hover:bg-violet-500">{isAnnotationSaving ? "Đang lấy..." : "Lấy mẫu"}</Button>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {annotationTabs.map((tab) => <button key={tab.id} type="button" onClick={() => setAnnotationTab(tab.id)} className={cn("min-h-9 rounded-xl px-1.5 text-[10px] font-black ring-1 transition", annotationTab === tab.id ? "bg-violet-600 text-white ring-violet-600" : "bg-white text-slate-600 ring-slate-200")}>{tab.label === "Cần xem lại" ? "Xem lại" : tab.label}</button>)}
+            </div>
+            <p className="truncate rounded-lg bg-slate-50 px-2 py-1.5 text-[10px] font-semibold text-slate-500">{annotationMessage}</p>
+          </div>
+          <CardHeader className="annotation-member-card-header items-center justify-between gap-3 md:flex">
             <div>
               <CardTitle>{annotationTabs.find((tab) => tab.id === annotationTab)?.label ?? "Gán nhãn"}</CardTitle>
               <p className="mt-2 text-sm leading-6 text-slate-500">Mỗi mẫu được gán độc lập bởi ít nhất 2 annotator; khoảng 20% mẫu cần 3 annotator.</p>
             </div>
             <Badge className="bg-violet-50 text-violet-700">{isAnnotationLoading ? "Đang tải" : annotationStats.inProgress + " mẫu đang làm"}</Badge>
           </CardHeader>
-          <CardContent className="grid gap-4">
+          <CardContent className="annotation-member-card-content grid gap-4">
             {annotationTab === "batches" ? (
               <div className="grid gap-4">
                 <div className="grid gap-3 md:grid-cols-3">
@@ -4607,7 +4620,58 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
             ) : null}
 
             {annotationTab === "label" ? selectedAssignment && selectedDraft ? (
-              <div className="grid gap-4">
+              <>
+              <div className="annotation-mobile-label hidden">
+                {lastSubmittedAnnotationId ? <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700">Đã nộp nhãn thành công.</div> : null}
+                <div className="annotation-mobile-headline rounded-2xl bg-slate-950 px-3 py-2.5 text-white">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="truncate font-mono text-[10px] font-black text-violet-200">{selectedAssignment.sampleId}</p>
+                    <Badge className={annotationStatusClass(selectedAssignment.status)}>{annotationStatusLabel(selectedAssignment.status)}</Badge>
+                  </div>
+                  <h3 className="mt-1.5 max-h-[4.8rem] overflow-y-auto text-[0.94rem] font-black leading-[1.28]">{selectedAssignment.headline || "Headline chưa tải được"}</h3>
+                </div>
+
+                <div className="grid grid-cols-[1.15fr_.85fr] gap-2">
+                  <div className="rounded-xl bg-white p-2 ring-1 ring-slate-200">
+                    <span className="block text-[10px] font-black uppercase tracking-wide text-slate-500">Clickbait</span>
+                    <div className="mt-1.5 grid grid-cols-2 gap-1">
+                      {[0, 1].map((value) => <button key={value} type="button" onClick={() => updateAnnotationDraft("clickbaitLabel", value as BinaryLabel)} className={cn("h-8 rounded-lg text-xs font-black ring-1", selectedDraft.clickbaitLabel === value ? value === 1 ? "bg-rose-600 text-white ring-rose-600" : "bg-emerald-600 text-white ring-emerald-600" : "bg-slate-50 text-slate-500 ring-slate-200")}>{value} · {value ? "Có" : "Không"}</button>)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white p-2 ring-1 ring-slate-200">
+                    <span className="block text-[10px] font-black uppercase tracking-wide text-slate-500">Tin cậy</span>
+                    <div className="mt-1.5 grid grid-cols-3 gap-1">
+                      {[3, 2, 1].map((value) => <button key={value} type="button" onClick={() => updateAnnotationDraft("confidence", value as ConfidenceValue)} className={cn("h-8 rounded-lg text-xs font-black ring-1", selectedDraft.confidence === value ? "bg-violet-600 text-white ring-violet-600" : "bg-slate-50 text-slate-500 ring-slate-200")}>{value}</button>)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {strategyOptions.map((strategy) => {
+                    const active = selectedDraft[strategy.key] === 1;
+                    return <button key={strategy.key} type="button" aria-pressed={active} onClick={() => updateAnnotationDraft(strategy.key, active ? 0 : 1)} className={cn("grid min-h-[3.45rem] content-center rounded-xl px-1 py-1.5 text-center ring-1 transition", active ? "bg-violet-600 text-white ring-violet-600" : "bg-white text-slate-700 ring-slate-200")}><b className="text-[11px] leading-none">{strategy.label}</b><span className={cn("mt-1 text-[9px] font-bold leading-none", active ? "text-violet-100" : "text-slate-400")}>{active ? "1 · Có" : "0 · Không"}</span></button>;
+                  })}
+                </div>
+
+                {selectedDraft.clickbaitLabel === 1 || currentPositiveStrategies.length ? <div className="grid grid-cols-2 gap-2">
+                  {selectedDraft.clickbaitLabel === 1 ? <label className="grid gap-1 text-[10px] font-black text-slate-500">Evidence clickbait<textarea value={selectedDraft.clickbaitEvidence} onChange={(event) => updateAnnotationDraft("clickbaitEvidence", event.target.value)} placeholder="Cụm từ trong headline" className="min-h-[3.6rem] resize-none rounded-xl border border-input bg-white p-2 text-xs font-semibold text-slate-800" /></label> : <div />}
+                  {currentPositiveStrategies.length ? <label className="grid gap-1 text-[10px] font-black text-slate-500">Evidence {currentPositiveStrategies.join(", ")}<textarea value={selectedDraft.strategyEvidence} onChange={(event) => updateAnnotationDraft("strategyEvidence", event.target.value)} placeholder="Tách bằng dấu ;" className="min-h-[3.6rem] resize-none rounded-xl border border-input bg-white p-2 text-xs font-semibold text-slate-800" /></label> : null}
+                </div> : null}
+
+                <div className="grid grid-cols-[.8fr_1.2fr] gap-2">
+                  <button type="button" onClick={() => updateAnnotationDraft("needsReview", selectedDraft.needsReview === 1 ? 0 : 1)} className={cn("h-9 rounded-xl text-[10px] font-black ring-1", selectedDraft.needsReview === 1 ? "bg-amber-500 text-white ring-amber-500" : "bg-white text-slate-600 ring-slate-200")}>{selectedDraft.needsReview === 1 ? "Cần review" : "Không review"}</button>
+                  <input value={selectedDraft.annotationNote} onChange={(event) => updateAnnotationDraft("annotationNote", event.target.value)} placeholder="Ghi chú nếu mẫu khó..." className="h-9 rounded-xl border border-input bg-white px-2 text-xs font-semibold text-slate-800" />
+                </div>
+
+                <div className="annotation-mobile-actions grid grid-cols-4 gap-1.5 bg-white/95 py-2 backdrop-blur">
+                  <Button type="button" size="sm" onClick={() => setAnnotationTab("batches")} className="h-9 min-h-9 bg-white px-1 text-[10px] text-slate-700 ring-1 ring-slate-200 shadow-none hover:bg-slate-50">Hàng mẫu</Button>
+                  <Button type="button" size="sm" onClick={() => handleSaveAnnotation("save-draft")} disabled={isAnnotationSaving || selectedAssignment.status === "SUBMITTED" || selectedAssignment.status === "REVIEWED"} className="h-9 min-h-9 px-1 text-[10px]">Lưu nháp</Button>
+                  <Button type="button" size="sm" onClick={() => handleSaveAnnotation("submit")} disabled={isAnnotationSaving || selectedAssignment.status === "SUBMITTED" || selectedAssignment.status === "REVIEWED"} className="h-9 min-h-9 bg-violet-600 px-1 text-[10px] hover:bg-violet-500">Nộp nhãn</Button>
+                  <Button type="button" size="sm" onClick={handleClaimRandom} disabled={!canAnnotate || isAnnotationSaving || isAnnotationLoading} className="h-9 min-h-9 bg-slate-900 px-1 text-[10px] hover:bg-slate-800">Mẫu tiếp</Button>
+                </div>
+              </div>
+
+              <div className="hidden gap-4 md:grid">
                 {lastSubmittedAnnotationId ? <div className="rounded-2xl bg-emerald-50 p-4 text-sm font-semibold text-emerald-700">Đã nộp nhãn. Bạn có thể về hàng mẫu hoặc lấy mẫu random tiếp theo.</div> : null}
                 <div className="rounded-3xl bg-slate-950 p-5 text-white">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -4651,6 +4715,7 @@ function AnnotationPanel({ accessToken, profile, activeMember }: { accessToken?:
                   <Button onClick={handleClaimRandom} disabled={!canAnnotate || isAnnotationSaving || isAnnotationLoading} className="bg-slate-900 hover:bg-slate-800">Lấy mẫu tiếp</Button>
                 </div>
               </div>
+              </>
             ) : <EmptyAnnotationState title="Chưa chọn headline" note="Chọn một mẫu trong hàng mẫu hoặc bấm lấy mẫu random." /> : null}
 
             {annotationTab === "review" ? <div className="grid gap-2">{reviewAssignments.length ? reviewAssignments.map((assignment, index) => <AssignmentCard key={assignment.id} assignment={assignment} index={index} />) : <EmptyAnnotationState title="Chưa có mẫu cần xem lại" note="Mẫu confidence = 1 hoặc needs_review = 1 sẽ xuất hiện tại đây." />}</div> : null}
