@@ -4,6 +4,8 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 export type ProgressRole = "COLLECTION" | "PROCESSING" | "ANNOTATION";
 export type ProgressMember = { profileId: string; code: string; name: string; role: ProgressRole; roleLabel: string; isActive: boolean };
 export type ProgressHistoryItem = { id: string; secondaryId: string | null; completedAt: string; status: string; batchCode: string | null; sourceId: string | null; category: string | null; note: string; sentDownstream: boolean };
+export type DailyKpiStatus = "ACHIEVED" | "ON_TRACK" | "BEHIND";
+export type DailyKpi = { target: number; achieved: number; percent: number; status: DailyKpiStatus; unit: string };
 type ProgressDataset = { members: ProgressMember[]; assignments: any[]; projectBatches: any[]; collectionBatches: any[]; rawArticles: any[]; processingRuns: any[]; processingRunItems: any[]; processedSamples: any[]; annotationAssignments: any[]; annotationDrafts: any[]; annotationSubmissions: any[] };
 let cachedDataset: { expiresAt: number; value: ProgressDataset } | null = null;
 
@@ -11,6 +13,12 @@ const roleMap: Record<string, { role: ProgressRole; label: string }> = {
   COLLECTION_MEMBER: { role: "COLLECTION", label: "Role 1 · Thu thập" },
   PROCESSING_MEMBER: { role: "PROCESSING", label: "Role 2 · Xử lý" },
   ANNOTATION_MEMBER: { role: "ANNOTATION", label: "Role 3 · Gán nhãn" }
+};
+
+const DAILY_KPI_TARGETS: Record<ProgressRole, { target: number; unit: string }> = {
+  COLLECTION: { target: 40, unit: "raw đã lưu" },
+  PROCESSING: { target: 30, unit: "mẫu đã xử lý" },
+  ANNOTATION: { target: 50, unit: "lượt đã nộp" }
 };
 
 function codeFromEmail(email: string | null | undefined) {
@@ -40,6 +48,13 @@ function shiftDateKey(dateKey: string, days: number) {
   const date = new Date(`${dateKey}T12:00:00+07:00`);
   date.setUTCDate(date.getUTCDate() + days);
   return vietnamDateKey(date);
+}
+
+export function dailyKpiForMember(member: ProgressMember, achieved: number): DailyKpi {
+  const definition = DAILY_KPI_TARGETS[member.role];
+  const percent = definition.target > 0 ? Math.min(100, Math.round((achieved / definition.target) * 100)) : 0;
+  const status: DailyKpiStatus = achieved >= definition.target ? "ACHIEVED" : achieved >= definition.target * 0.7 ? "ON_TRACK" : "BEHIND";
+  return { target: definition.target, achieved, percent, status, unit: definition.unit };
 }
 
 export function vietnamWeekRange(date = new Date()) {
@@ -196,6 +211,8 @@ export function buildPersonalProgress(dataset: ProgressDataset, member: Progress
   const week = vietnamWeekRange();
   const last7Dates = Array.from({ length: 7 }, (_, index) => shiftDateKey(today, index - 6));
   const workload = memberWorkload(dataset, member);
+  const todayCompleted = history.filter((item) => vietnamDateKey(item.completedAt) === today).length;
+  const kpi = dailyKpiForMember(member, todayCompleted);
   const safePageSize = Math.max(10, Math.min(pageSize, 100));
   const safePage = Math.max(1, page);
   const offset = (safePage - 1) * safePageSize;
@@ -203,14 +220,18 @@ export function buildPersonalProgress(dataset: ProgressDataset, member: Progress
     generatedAt: new Date().toISOString(),
     member,
     period: { today, weekStart: week.startDate, weekEnd: week.endDate },
+    kpi,
     summary: {
-      today: history.filter((item) => vietnamDateKey(item.completedAt) === today).length,
+      today: todayCompleted,
       thisWeek: history.filter((item) => isDateBetween(item.completedAt, week.startDate, week.endDate)).length,
       allTime: history.length,
       sentDownstream: history.filter((item) => item.sentDownstream).length,
       ...workload
     },
-    daily: last7Dates.map((date) => ({ date, completed: history.filter((item) => vietnamDateKey(item.completedAt) === date).length })),
+    daily: last7Dates.map((date) => {
+      const completed = history.filter((item) => vietnamDateKey(item.completedAt) === date).length;
+      return { date, completed, ...dailyKpiForMember(member, completed) };
+    }),
     statusBreakdown: statusBreakdown(history),
     history: history.slice(offset, offset + safePageSize),
     pagination: { page: safePage, pageSize: safePageSize, total: history.length, totalPages: Math.max(1, Math.ceil(history.length / safePageSize)) }
@@ -218,8 +239,10 @@ export function buildPersonalProgress(dataset: ProgressDataset, member: Progress
 }
 
 export function buildDailyMemberReport(dataset: ProgressDataset, dateKey: string) {
-  const rows = dataset.members.filter((member) => member.isActive).map((member) => {
-    const history = memberHistory(dataset, member).sort((left, right) => right.completedAt.localeCompare(left.completedAt));
+  const activeMembers = dataset.members.filter((member) => member.isActive);
+  const historyByMember = new Map(activeMembers.map((member) => [member.code, memberHistory(dataset, member).sort((left, right) => right.completedAt.localeCompare(left.completedAt))]));
+  const rows = activeMembers.map((member) => {
+    const history = historyByMember.get(member.code) ?? [];
     const completedToday = history.filter((item) => vietnamDateKey(item.completedAt) === dateKey);
     const workload = memberWorkload(dataset, member);
     const accepted = member.role === "COLLECTION"
@@ -231,6 +254,7 @@ export function buildDailyMemberReport(dataset: ProgressDataset, dateKey: string
     let state = completedToday.length ? "ACTIVE" : "NO_ACTIVITY";
     if (!completedToday.length && workload.inProgress > 0) state = "IN_PROGRESS";
     if (issueCount > 0 || workload.issues > 0) state = completedToday.length ? "ATTENTION" : state;
+    const kpi = dailyKpiForMember(member, completedToday.length);
     return {
       ...member,
       completed: completedToday.length,
@@ -241,9 +265,23 @@ export function buildDailyMemberReport(dataset: ProgressDataset, dateKey: string
       drafts: workload.drafts,
       openIssues: workload.issues,
       lastActivityAt: history[0]?.completedAt ?? null,
-      state
+      state,
+      kpiTarget: kpi.target,
+      kpiProgress: kpi.percent,
+      kpiStatus: kpi.status,
+      kpiUnit: kpi.unit
     };
   });
+  const expectedRows = rows.filter((row) => row.assignedTarget > 0 || row.completed > 0 || row.inProgress > 0 || row.drafts > 0);
+  const kpiRows = expectedRows.length ? expectedRows : rows;
+  const kpiHistory = Array.from({ length: 7 }, (_, index) => {
+    const currentDate = shiftDateKey(dateKey, index - 6);
+    const achieved = kpiRows.reduce((sum, row) => sum + (historyByMember.get(row.code) ?? []).filter((item) => vietnamDateKey(item.completedAt) === currentDate).length, 0);
+    const target = kpiRows.reduce((sum, row) => sum + row.kpiTarget, 0);
+    return { date: currentDate, achieved, target, percent: target > 0 ? Math.min(100, Math.round((achieved / target) * 100)) : 0 };
+  });
+  const kpiAchieved = rows.reduce((sum, row) => sum + row.completed, 0);
+  const kpiTarget = kpiRows.reduce((sum, row) => sum + row.kpiTarget, 0);
   return {
     generatedAt: new Date().toISOString(),
     date: dateKey,
@@ -254,8 +292,12 @@ export function buildDailyMemberReport(dataset: ProgressDataset, dateKey: string
       activeMembers: rows.filter((row) => row.completed > 0).length,
       noActivityMembers: rows.filter((row) => row.completed === 0).length,
       inProgress: rows.reduce((sum, row) => sum + row.inProgress, 0),
-      openIssues: rows.reduce((sum, row) => sum + row.openIssues, 0)
-    }
+      openIssues: rows.reduce((sum, row) => sum + row.openIssues, 0),
+      kpiAchieved,
+      kpiTarget,
+      kpiProgress: kpiTarget > 0 ? Math.min(100, Math.round((kpiAchieved / kpiTarget) * 100)) : 0
+    },
+    kpiHistory
   };
 }
 
