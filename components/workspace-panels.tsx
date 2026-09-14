@@ -1451,26 +1451,37 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
     let isMounted = true;
     async function loadCollectionConfig() {
       setIsConfigLoading(true);
-      try {
-        const response = await fetch("/api/collection/config", { headers: { Authorization: `Bearer ${accessToken}` } });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không tải được cấu hình thu thập.");
-        const nextConfig: CollectionConfig = {
-          sources: Array.isArray(payload.sources) ? payload.sources : [],
-          categories: Array.isArray(payload.categories) ? payload.categories : [],
-          activeCollectors: Array.isArray(payload.activeCollectors) ? payload.activeCollectors : [],
-          batches: Array.isArray(payload.batches) ? payload.batches : []
-        };
-        if (!isMounted) return;
-        setCollectionConfig(nextConfig);
-        setBatchSequences((current) => mergeCollectionSequenceMap(current, nextConfig.batches));
-        setBatchDraft((current) => current.assignee ? current : { ...current, assignee: nextConfig.activeCollectors[0]?.code ?? "" });
-        setConfigMessage(`Supabase: ${nextConfig.sources.length} nguồn, ${nextConfig.categories.length} category, ${nextConfig.activeCollectors.length} collector đang bật, ${nextConfig.batches.length} batch.`);
-      } catch (error) {
-        if (!isMounted) return;
-        setConfigMessage(error instanceof Error ? error.message : "Không tải được cấu hình thu thập.");
-      } finally {
-        if (isMounted) setIsConfigLoading(false);
+      let lastMessage = "Không tải được cấu hình thu thập.";
+      for (let attempt = 0; attempt < 3 && isMounted; attempt += 1) {
+        try {
+          const response = await fetch("/api/collection/config", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload?.success) {
+            lastMessage = payload?.message || `Không tải được cấu hình thu thập (HTTP ${response.status}).`;
+            if (response.status >= 500 || response.status === 429) throw new Error(lastMessage);
+            throw new Error(lastMessage);
+          }
+          const nextConfig: CollectionConfig = {
+            sources: Array.isArray(payload.sources) ? payload.sources : [],
+            categories: Array.isArray(payload.categories) ? payload.categories : [],
+            activeCollectors: Array.isArray(payload.activeCollectors) ? payload.activeCollectors : [],
+            batches: Array.isArray(payload.batches) ? payload.batches : []
+          };
+          if (!isMounted) return;
+          setCollectionConfig(nextConfig);
+          setBatchSequences((current) => mergeCollectionSequenceMap(current, nextConfig.batches));
+          setBatchDraft((current) => current.assignee ? current : { ...current, assignee: nextConfig.activeCollectors[0]?.code ?? "" });
+          setConfigMessage(`Supabase: ${nextConfig.sources.length} nguồn, ${nextConfig.categories.length} category, ${nextConfig.activeCollectors.length} collector đang bật, ${nextConfig.batches.length} batch.`);
+          setIsConfigLoading(false);
+          return;
+        } catch (error) {
+          lastMessage = error instanceof Error ? error.message : lastMessage;
+          if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 350 * (attempt + 1)));
+        }
+      }
+      if (isMounted) {
+        setConfigMessage(`${lastMessage} Bạn có thể thử tải lại sau ít giây.`);
+        setIsConfigLoading(false);
       }
     }
 
