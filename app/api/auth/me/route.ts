@@ -1,5 +1,6 @@
 import { appRoleLabels, isAppRole, type AuthProfile } from "@/lib/auth-roles";
 import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
+import { isTemporaryAuthFailure } from "@/lib/auth-failure";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 function getBearerToken(request: Request) {
@@ -20,6 +21,9 @@ export async function GET(request: Request) {
 
   const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(token);
   if (userError || !userData.user) {
+    if (isTemporaryAuthFailure(userError)) {
+      return new Response(JSON.stringify({ success: false, code: "AUTH_TEMPORARY_FAILURE", message: "Dịch vụ xác thực đang phản hồi chậm. Hãy thử lại sau ít giây." }), { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "3" } });
+    }
     return Response.json({ success: false, message: "Phiên đăng nhập không hợp lệ hoặc đã hết hạn." }, { status: 401 });
   }
 

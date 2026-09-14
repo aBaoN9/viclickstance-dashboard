@@ -1,5 +1,6 @@
 import { isAppRole, type AppRole } from "@/lib/auth-roles";
 import { isActiveUserSession, sessionReplacedResponse } from "@/lib/auth-session";
+import { isTemporaryAuthFailure } from "@/lib/auth-failure";
 import { maintenanceResponseForRole } from "@/lib/maintenance";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -29,6 +30,9 @@ export async function requireApiProfile(request: Request, allowedRoles?: AppRole
 
   const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(token);
   if (userError || !userData.user) {
+    if (isTemporaryAuthFailure(userError)) {
+      return { response: new Response(JSON.stringify({ success: false, code: "AUTH_TEMPORARY_FAILURE", message: "Dịch vụ xác thực đang phản hồi chậm. Hãy thử lại sau ít giây." }), { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "3" } }) };
+    }
     return { response: Response.json({ success: false, message: "Phi\u00ean \u0111\u0103ng nh\u1eadp kh\u00f4ng h\u1ee3p l\u1ec7 ho\u1eb7c \u0111\u00e3 h\u1ebft h\u1ea1n." }, { status: 401 }) };
   }
 
