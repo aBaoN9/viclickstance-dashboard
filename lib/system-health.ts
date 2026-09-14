@@ -100,6 +100,12 @@ export async function loadSystemHealth() {
     pendingRetryCountResult,
     terminalRetryCountResult,
     completedProcessingResult,
+    rawTotalResult,
+    rawSuccessResult,
+    processingReadyTotalResult,
+    processingReadyMissingPathResult,
+    annotationBatchTotalResult,
+    annotationBatchMissingPathResult,
     dashboardResult
   ] = await Promise.all([
     supabaseAdmin.from("system_events").select("id,request_id,severity,area,action,status,message,member_code,batch_id,raw_id,sample_id,duration_ms,details,created_at").gte("created_at", since7d).in("severity", ["WARNING", "ERROR"]).order("created_at", { ascending: false }).limit(120),
@@ -113,10 +119,16 @@ export async function loadSystemHealth() {
     supabaseAdmin.from("system_retry_jobs").select("id", { count: "exact", head: true }).in("status", ["PENDING", "RUNNING"]),
     supabaseAdmin.from("system_retry_jobs").select("attempts,max_attempts").eq("status", "FAILED"),
     supabaseAdmin.from("processing_runs").select("run_code,status,completed_at").in("status", ["READY_FOR_ANNOTATION", "COMPLETED"]),
+    supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }),
+    supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }).eq("drive_upload_status", "SUCCESS"),
+    supabaseAdmin.from("processing_runs").select("id", { count: "exact", head: true }).in("status", ["READY_FOR_ANNOTATION", "COMPLETED"]),
+    supabaseAdmin.from("processing_runs").select("id", { count: "exact", head: true }).in("status", ["READY_FOR_ANNOTATION", "COMPLETED"]).is("output_drive_path", null),
+    supabaseAdmin.from("annotation_batches").select("annotation_batch_id", { count: "exact", head: true }),
+    supabaseAdmin.from("annotation_batches").select("annotation_batch_id", { count: "exact", head: true }).is("drive_export_path", null),
     supabaseAdmin.rpc("viclick_dashboard_summary", { p_scope: "overall" })
   ]);
 
-  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, dashboardResult].find((result) => result.error)?.error;
+  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, rawTotalResult, rawSuccessResult, processingReadyTotalResult, processingReadyMissingPathResult, annotationBatchTotalResult, annotationBatchMissingPathResult, dashboardResult].find((result) => result.error)?.error;
   if (firstError) throw firstError;
 
   const events = (eventResult.data ?? []) as OperationalEvent[];
@@ -187,6 +199,13 @@ export async function loadSystemHealth() {
       annotationSubmissions,
       annotationTarget,
       role3RemainingSlots
+    },
+    driveSync: {
+      verification: "DATABASE_ONLY",
+      note: "Đường dẫn trong DB không thay thế cho kiểm tra file vật lý trên Drive.",
+      raw: { total: rawTotalResult.count ?? 0, recordedSuccess: rawSuccessResult.count ?? 0, failed: failedDriveResult.count ?? 0, pending: pendingDriveResult.count ?? 0 },
+      processing: { readyOrCompleted: processingReadyTotalResult.count ?? 0, missingOutputPath: processingReadyMissingPathResult.count ?? 0 },
+      annotation: { total: annotationBatchTotalResult.count ?? 0, missingExportPath: annotationBatchMissingPathResult.count ?? 0 }
     },
     environment: {
       vercelEnvironment: process.env.VERCEL_ENV ?? "local",
