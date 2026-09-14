@@ -99,6 +99,7 @@ export async function loadSystemHealth() {
     successfulEventResult,
     pendingRetryCountResult,
     terminalRetryCountResult,
+    completedProcessingResult,
     dashboardResult
   ] = await Promise.all([
     supabaseAdmin.from("system_events").select("id,request_id,severity,area,action,status,message,member_code,batch_id,raw_id,sample_id,duration_ms,details,created_at").gte("created_at", since7d).in("severity", ["WARNING", "ERROR"]).order("created_at", { ascending: false }).limit(120),
@@ -111,6 +112,7 @@ export async function loadSystemHealth() {
     supabaseAdmin.from("system_events").select("id,request_id,severity,area,action,status,message,member_code,batch_id,raw_id,sample_id,duration_ms,details,created_at").eq("severity", "INFO").gte("created_at", since7d).in("status", SUCCESS_STATUSES).order("created_at", { ascending: false }).limit(1000),
     supabaseAdmin.from("system_retry_jobs").select("id", { count: "exact", head: true }).in("status", ["PENDING", "RUNNING"]),
     supabaseAdmin.from("system_retry_jobs").select("attempts,max_attempts").eq("status", "FAILED"),
+    supabaseAdmin.from("processing_runs").select("run_code,status,completed_at").in("status", ["READY_FOR_ANNOTATION", "COMPLETED"]),
     supabaseAdmin.rpc("viclick_dashboard_summary", { p_scope: "overall" })
   ]);
 
@@ -131,12 +133,19 @@ export async function loadSystemHealth() {
     const previous = completedRetryByEntity.get(job.entity_id);
     if (!previous || previous < job.completed_at) completedRetryByEntity.set(job.entity_id, job.completed_at);
   }
+  const completedProcessingByCode = new Map<string, string>();
+  for (const run of completedProcessingResult.data ?? []) {
+    if (!run.run_code || !run.completed_at) continue;
+    const previous = completedProcessingByCode.get(run.run_code);
+    if (!previous || previous < run.completed_at) completedProcessingByCode.set(run.run_code, run.completed_at);
+  }
   const activeEvents: OperationalEvent[] = [];
   const resolvedEvents: ResolvedOperationalEvent[] = [];
   for (const event of events) {
     const laterSuccess = latestSuccessByKey.get(eventResolutionKey(event));
     const retryCompletedAt = event.area === "DRIVE" ? completedRetryByEntity.get(eventEntityId(event)) : undefined;
-    const resolvedAt = [laterSuccess?.created_at, retryCompletedAt]
+    const processingCompletedAt = event.area === "PROCESSING" && event.status === "DRIVE_FAILED" && event.batch_id ? completedProcessingByCode.get(event.batch_id) : undefined;
+    const resolvedAt = [laterSuccess?.created_at, retryCompletedAt, processingCompletedAt]
       .filter((value): value is string => Boolean(value && value > event.created_at))
       .sort()
       .at(-1);
