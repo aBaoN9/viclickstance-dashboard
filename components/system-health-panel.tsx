@@ -21,6 +21,7 @@ type HealthPayload = {
   dailySnapshots: Array<{ snapshot_date: string; metrics: Record<string, unknown>; generated_at: string }>;
   driveSync: { verification: string; note: string; raw: { total: number; recordedSuccess: number; failed: number; pending: number }; processing: { readyOrCompleted: number; missingOutputPath: number }; annotation: { total: number; missingExportPath: number } };
 };
+type DriveAuditResult = { layer: string; entityId: string; path: string; exists: boolean; error?: string; fileName?: string };
 
 function formatDate(value: string | null | undefined) {
   if (!value) return "--";
@@ -50,6 +51,8 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [auditingDrive, setAuditingDrive] = useState(false);
+  const [driveAudit, setDriveAudit] = useState<{ checked: number; exists: number; missing: number; results: DriveAuditResult[] } | null>(null);
   const [message, setMessage] = useState("");
 
   async function loadHealth() {
@@ -83,6 +86,22 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
       setMessage(error instanceof Error ? error.message : "Không chạy được hàng chờ retry.");
     } finally {
       setRetrying(false);
+    }
+  }
+
+  async function runDriveAudit() {
+    if (!accessToken) return;
+    setAuditingDrive(true);
+    try {
+      const response = await fetch("/api/system/drive-audit", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không audit được Drive.");
+      setDriveAudit({ ...payload.summary, results: payload.results ?? [] });
+      setMessage(`Đã audit ${payload.summary?.checked ?? 0} đường dẫn Drive.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không audit được Drive.");
+    } finally {
+      setAuditingDrive(false);
     }
   }
 
@@ -125,11 +144,13 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
       <Card className="overflow-hidden border-sky-100 bg-[radial-gradient(circle_at_top_right,rgba(14,165,233,.15),transparent_32%),linear-gradient(135deg,#fff,#f8fbff)]">
         <CardContent className="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
           <div className="flex items-start gap-4"><div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-sky-600 text-white"><Activity className="h-6 w-6" /></div><div><Badge className={health ? statusClass(health.overallStatus) : "bg-slate-100 text-slate-600"}>{health ? statusLabel(health.overallStatus) : "Đang kiểm tra"}</Badge><h2 className="mt-2 text-2xl font-black tracking-tight text-slate-950">Sức khỏe & vận hành hệ thống</h2><p className="mt-1 max-w-3xl text-sm font-medium leading-6 text-slate-600">Theo dõi lỗi thật, hàng chờ đồng bộ Drive và khả năng cấp mẫu Role 3. Trang này chỉ đọc dữ liệu vận hành; nút retry chỉ chạy lại các việc đã thất bại.</p></div></div>
-          <div className="flex flex-wrap gap-2"><Button onClick={loadHealth} disabled={loading} className="bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"><RefreshCw className={cn("mr-2 h-4 w-4", loading && "animate-spin")} />{loading ? "Đang tải" : "Làm mới"}</Button><Button onClick={runRetries} disabled={retrying} className="bg-amber-500 text-white hover:bg-amber-400"><RotateCcw className={cn("mr-2 h-4 w-4", retrying && "animate-spin")} />{retrying ? "Đang retry" : "Chạy retry ngay"}</Button><Button onClick={exportCsv} disabled={!health} className="bg-slate-900 text-white hover:bg-slate-800"><Download className="mr-2 h-4 w-4" />Xuất CSV</Button></div>
+          <div className="flex flex-wrap gap-2"><Button onClick={loadHealth} disabled={loading} className="bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"><RefreshCw className={cn("mr-2 h-4 w-4", loading && "animate-spin")} />{loading ? "Đang tải" : "Làm mới"}</Button><Button onClick={runDriveAudit} disabled={auditingDrive} className="bg-sky-600 text-white hover:bg-sky-500"><HardDrive className={cn("mr-2 h-4 w-4", auditingDrive && "animate-pulse")} />{auditingDrive ? "Đang audit Drive" : "Audit Drive"}</Button><Button onClick={runRetries} disabled={retrying} className="bg-amber-500 text-white hover:bg-amber-400"><RotateCcw className={cn("mr-2 h-4 w-4", retrying && "animate-spin")} />{retrying ? "Đang retry" : "Chạy retry ngay"}</Button><Button onClick={exportCsv} disabled={!health} className="bg-slate-900 text-white hover:bg-slate-800"><Download className="mr-2 h-4 w-4" />Xuất CSV</Button></div>
         </CardContent>
       </Card>
 
       {message ? <p aria-live="polite" className="rounded-2xl bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-600 ring-1 ring-slate-100">{message}</p> : null}
+
+      {driveAudit ? <Card><CardHeader><CardTitle>Kết quả audit Drive</CardTitle><Badge className={driveAudit.missing ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}>{driveAudit.missing ? `${driveAudit.missing} thiếu/lỗi` : "Không thiếu trong phạm vi kiểm tra"}</Badge></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-3"><div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs font-bold uppercase text-slate-500">Đã kiểm tra</p><p className="mt-1 text-xl font-black text-slate-950">{driveAudit.checked}</p></div><div className="rounded-2xl bg-emerald-50 p-4"><p className="text-xs font-bold uppercase text-emerald-700">Tồn tại</p><p className="mt-1 text-xl font-black text-emerald-800">{driveAudit.exists}</p></div><div className="rounded-2xl bg-rose-50 p-4"><p className="text-xs font-bold uppercase text-rose-700">Thiếu/lỗi</p><p className="mt-1 text-xl font-black text-rose-800">{driveAudit.missing}</p></div></div>{driveAudit.missing ? <div className="mt-4 grid max-h-80 gap-2 overflow-auto">{driveAudit.results.filter((item) => !item.exists).map((item) => <div key={`${item.layer}:${item.entityId}:${item.path}`} className="rounded-xl bg-rose-50/70 p-3 text-sm"><b className="text-rose-900">{item.layer} · {item.entityId}</b><p className="mt-1 break-all font-mono text-xs text-rose-800">{item.path}</p>{item.error ? <p className="mt-1 text-xs font-semibold text-rose-700">{item.error}</p> : null}</div>)}</div> : null}</CardContent></Card> : null}
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         {(health?.services ?? []).map((service) => { const Icon = service.id === "supabase" ? Database : service.id === "drive" ? HardDrive : service.id === "role3" ? Activity : Server; return <Card key={service.id}><CardContent className="p-5"><div className="flex items-start justify-between gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-slate-100 text-slate-700"><Icon className="h-5 w-5" /></div><Badge className={statusClass(service.status)}>{statusLabel(service.status)}</Badge></div><h3 className="mt-4 font-extrabold text-slate-950">{service.label}</h3><p className="mt-1 text-sm font-medium leading-5 text-slate-600">{service.detail}</p></CardContent></Card>; })}
