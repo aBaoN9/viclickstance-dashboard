@@ -71,6 +71,11 @@ let cachedKey: ServiceAccountKey | null = null;
 let cachedToken: DriveToken | null = null;
 let cachedTokenKey: "oauth" | "service-account" | null = null;
 
+function invalidateCachedToken(accessToken: string) {
+  if (cachedToken?.accessToken === accessToken) { cachedToken = null; cachedTokenKey = null; }
+}
+
+
 function base64Url(value: Buffer | string) {
   return Buffer.from(value).toString("base64").replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
@@ -179,62 +184,33 @@ export async function getGoogleAccessToken() {
   return getAccessToken();
 }
 
-async function driveFetch<T>(url: string, init: RequestInit = {}) {
+async function driveFetch<T>(url: string, init: RequestInit = {}, retry = true): Promise<T> {
   const accessToken = await getAccessToken();
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      ...(init.headers ?? {})
-    }
-  });
+  const response = await fetch(url, { ...init, headers: { Authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) } });
   const text = await response.text();
   const payload = text ? JSON.parse(text) as T & { error?: { message?: string } } : {} as T & { error?: { message?: string } };
+  if (response.status === 401 && retry) { invalidateCachedToken(accessToken); return driveFetch<T>(url, init, false); }
   if (!response.ok) throw new Error(payload.error?.message ?? `Google Drive request failed with ${response.status}.`);
   return payload as T;
 }
 
-async function driveTextFetch(url: string, init: RequestInit = {}) {
+async function driveTextFetch(url: string, init: RequestInit = {}, retry = true) {
   const accessToken = await getAccessToken();
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      ...(init.headers ?? {})
-    }
-  });
+  const response = await fetch(url, { ...init, headers: { Authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) } });
   const text = await response.text();
+  if (response.status === 401 && retry) { invalidateCachedToken(accessToken); return driveTextFetch(url, init, false); }
   if (!response.ok) {
-    try {
-      const payload = text ? JSON.parse(text) as { error?: { message?: string } } : {};
-      throw new Error(payload.error?.message ?? `Google Drive request failed with ${response.status}.`);
-    } catch (error) {
-      if (error instanceof Error && error.message !== "Unexpected end of JSON input") throw error;
-      throw new Error(`Google Drive request failed with ${response.status}.`);
-    }
+    try { const payload = text ? JSON.parse(text) as { error?: { message?: string } } : {}; throw new Error(payload.error?.message ?? `Google Drive request failed with ${response.status}.`); }
+    catch (error) { if (error instanceof Error && error.message !== "Unexpected end of JSON input") throw error; throw new Error(`Google Drive request failed with ${response.status}.`); }
   }
   return text;
 }
 
-async function driveBufferFetch(url: string, init: RequestInit = {}) {
+async function driveBufferFetch(url: string, init: RequestInit = {}, retry = true) {
   const accessToken = await getAccessToken();
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      ...(init.headers ?? {})
-    }
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    try {
-      const payload = text ? JSON.parse(text) as { error?: { message?: string } } : {};
-      throw new Error(payload.error?.message ?? `Google Drive request failed with ${response.status}.`);
-    } catch (error) {
-      if (error instanceof Error && error.message !== "Unexpected end of JSON input") throw error;
-      throw new Error(`Google Drive request failed with ${response.status}.`);
-    }
-  }
+  const response = await fetch(url, { ...init, headers: { Authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) } });
+  if (response.status === 401 && retry) { invalidateCachedToken(accessToken); return driveBufferFetch(url, init, false); }
+  if (!response.ok) { const text = await response.text(); try { const payload = text ? JSON.parse(text) as { error?: { message?: string } } : {}; throw new Error(payload.error?.message ?? `Google Drive request failed with ${response.status}.`); } catch (error) { if (error instanceof Error && error.message !== "Unexpected end of JSON input") throw error; throw new Error(`Google Drive request failed with ${response.status}.`); } }
   return Buffer.from(await response.arrayBuffer());
 }
 
