@@ -37,6 +37,32 @@ async function countRows(table: string, column: string, value: string) {
   return count ?? 0;
 }
 
+async function countProcessingSamples(profileId: string, code: string) {
+  const { data: runs, error: runsError } = await supabaseAdmin!
+    .from("processing_runs")
+    .select("id,assigned_processor_code")
+    .eq("assigned_processor_code", code);
+  if (runsError) return 0;
+  const runIds = (runs ?? []).map((run) => run.id).filter(Boolean);
+  if (!runIds.length) return countRows("processed_samples", "reviewer_id", profileId);
+  const { count, error } = await supabaseAdmin!
+    .from("processed_samples")
+    .select("*", { count: "exact", head: true })
+    .in("processing_run_id", runIds);
+  if (error) return 0;
+  return count ?? 0;
+}
+
+async function countAnnotationSubmissions(profileId: string) {
+  const { count, error } = await supabaseAdmin!
+    .from("annotation_assignments")
+    .select("*", { count: "exact", head: true })
+    .eq("annotator_id", profileId)
+    .in("status", ["SUBMITTED", "REVIEWED"]);
+  if (error) return 0;
+  return count ?? 0;
+}
+
 export async function GET(request: Request) {
   const auth = await requireApiProfile(request, ["PROJECT_MANAGER"]);
   if ("response" in auth) return auth.response;
@@ -79,9 +105,9 @@ export async function GET(request: Request) {
     const completedCount = team === "Collection"
       ? await countRows("raw_articles", "collector_id", code)
       : team === "Processing"
-        ? await countRows("processed_samples", "reviewer_id", profile.id)
+        ? await countProcessingSamples(profile.id, code)
         : team === "Annotation"
-          ? await countRows("annotation_submissions", "annotator_id", profile.id)
+          ? await countAnnotationSubmissions(profile.id)
           : 0;
 
     return {

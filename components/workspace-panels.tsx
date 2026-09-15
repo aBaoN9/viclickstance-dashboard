@@ -3457,6 +3457,7 @@ function ProcessingPanel({ accessToken, profile, activeMember }: { accessToken?:
   const [selectedAssignmentId, setSelectedAssignmentId] = useState("");
   const [selectedProcessingParentId, setSelectedProcessingParentId] = useState("");
   const [processingBatchFilter, setProcessingBatchFilter] = useState("all");
+  const [processingSortMode, setProcessingSortMode] = useState<"priority" | "recent" | "completed" | "progress">("priority");
   const [processingView, setProcessingView] = useState<ProcessingView>("list");
   const [processingRecords, setProcessingRecords] = useState<ProcessingRecord[]>([]);
   const [processingRecordDrafts, setProcessingRecordDrafts] = useState<Record<string, ProcessingDraft>>({});
@@ -3532,7 +3533,36 @@ function ProcessingPanel({ accessToken, profile, activeMember }: { accessToken?:
   };
   const visibleAssignments = baseVisibleAssignments.filter((item) => matchesProcessingFilter(item, processingBatchFilter));
   const processingBatchGroups = groupProcessingAssignments(visibleAssignments);
-  const selectedProcessingGroup = processingBatchGroups.find((group) => group.id === selectedProcessingParentId) ?? processingBatchGroups[0] ?? null;
+  const sortedProcessingBatchGroups = useMemo(() => {
+    const statusRank = (group: (typeof processingBatchGroups)[number]) => {
+      if (group.unlocked > 0) return 0;
+      if (group.processing > 0 || group.done < group.input) return 1;
+      if (group.input > 0 && group.done >= group.input) return 2;
+      return 1;
+    };
+    return [...processingBatchGroups].sort((left, right) => {
+      if (processingSortMode === "recent") {
+        const deadlineTime = (group: typeof left) => {
+          const deadlines = group.assignments.map((item) => Date.parse(item.projectBatchDeadline || "")).filter(Number.isFinite);
+          return deadlines.length ? Math.min(...deadlines) : Number.MAX_SAFE_INTEGER;
+        };
+        return deadlineTime(left) - deadlineTime(right) || left.label.localeCompare(right.label);
+      }
+      if (processingSortMode === "completed") {
+        const leftComplete = left.input > 0 && left.done >= left.input ? 1 : 0;
+        const rightComplete = right.input > 0 && right.done >= right.input ? 1 : 0;
+        return rightComplete - leftComplete || right.progress - left.progress || left.label.localeCompare(right.label);
+      }
+      if (processingSortMode === "progress") return right.progress - left.progress || left.label.localeCompare(right.label);
+      return statusRank(left) - statusRank(right) || left.progress - right.progress || left.label.localeCompare(right.label);
+    });
+  }, [processingBatchGroups, processingSortMode]);
+  const processingGroupStatus = (group: (typeof processingBatchGroups)[number]) => {
+    if (group.unlocked > 0) return { label: `${group.unlocked} chưa nhận`, className: "bg-emerald-50 text-emerald-700" };
+    if (group.input > 0 && group.done >= group.input) return { label: "Đã hoàn tất", className: "bg-slate-100 text-slate-600" };
+    return { label: "Làm tiếp", className: "bg-blue-50 text-blue-700" };
+  };
+  const selectedProcessingGroup = processingBatchGroups.find((group) => group.id === selectedProcessingParentId) ?? sortedProcessingBatchGroups[0] ?? null;
   const selectedAssignment = visibleAssignments.find((item) => item.id === selectedAssignmentId) ?? selectedProcessingGroup?.assignments[0] ?? visibleAssignments[0] ?? null;
   const selectedProcessingRecord = processingRecords.find((record) => String(record.raw.raw_id) === selectedProcessingRawId) ?? null;
   const selectedRawId = selectedProcessingRecord ? String(selectedProcessingRecord.raw.raw_id) : "";
@@ -4005,9 +4035,9 @@ function ProcessingPanel({ accessToken, profile, activeMember }: { accessToken?:
             </CardHeader>
             <CardContent className="grid gap-4">
               {processingMessage ? <div className="rounded-2xl bg-white px-4 py-3 text-sm font-semibold text-slate-600 shadow-sm ring-1 ring-slate-100">{processingMessage}</div> : null}
-              <div className="flex flex-wrap gap-2">{processingBatchFilterOptions.map((option) => <button key={option.value} type="button" onClick={() => setProcessingBatchFilter(option.value)} className={cn("rounded-full px-3 py-2 text-xs font-black ring-1 transition", processingBatchFilter === option.value ? "bg-blue-600 text-white ring-blue-600" : "bg-white text-slate-600 ring-slate-200 hover:bg-blue-50")}>{option.label} <span className="ml-1 opacity-70">{processingFilterCounts[option.value as keyof typeof processingFilterCounts] ?? 0}</span></button>)}</div>
+              <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap gap-2">{processingBatchFilterOptions.map((option) => <button key={option.value} type="button" onClick={() => setProcessingBatchFilter(option.value)} className={cn("rounded-full px-3 py-2 text-xs font-black ring-1 transition", processingBatchFilter === option.value ? "bg-blue-600 text-white ring-blue-600" : "bg-white text-slate-600 ring-slate-200 hover:bg-blue-50")}>{option.label} <span className="ml-1 opacity-70">{processingFilterCounts[option.value as keyof typeof processingFilterCounts] ?? 0}</span></button>)}</div><label className="flex items-center gap-1 text-xs font-bold text-slate-500"><span>Sắp xếp</span><select value={processingSortMode} onChange={(event) => setProcessingSortMode(event.target.value as typeof processingSortMode)} className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-200"><option value="priority">Ưu tiên việc cần làm</option><option value="recent">Hạn gần nhất</option><option value="completed">Đã hoàn tất trước</option><option value="progress">Tiến độ cao → thấp</option></select></label></div>
               <Card className="p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-black text-slate-950">Lượng việc processor đang giữ</h3><p className="mt-1 text-xs font-semibold text-slate-500">Chỉ tính batch đang PROCESSING/RUNNING; không tính batch đã nộp.</p></div><Badge className="bg-blue-50 text-blue-700">{processorRows.length} processor</Badge></div><div className="mt-3 grid gap-2 md:grid-cols-4">{processorRows.map((item) => { const tone = item.heldRaw > 50 ? "bg-rose-50 ring-rose-200" : item.heldRaw > 20 ? "bg-amber-50 ring-amber-200" : "bg-emerald-50 ring-emerald-200"; return <div key={item.code} className={cn("rounded-2xl p-3 ring-1", tone)}><div className="flex items-center justify-between gap-2"><b className="font-mono text-sm text-slate-950">{item.code}</b><Badge className="bg-white text-slate-700">Đang giữ {item.heldBatches} batch</Badge></div><p className="mt-1 truncate text-xs font-semibold text-slate-500">{item.name}</p><b className="mt-3 block text-xl text-slate-950">{item.heldRaw} raw</b><div className="mt-2 flex justify-between text-[11px] font-bold text-slate-500"><span>Đã nộp {item.submitted} batch</span><span>Processed {item.processed}</span></div></div>; })}</div></Card>
-              {processingView === "list" ? <div className="grid gap-4"><div className="grid gap-3 md:grid-cols-5"><CollectionMetric label="Batch lớn" value={String(processingBatchGroups.length)} note="Theo batch PM giao" /><CollectionMetric label="Batch con" value={String(visibleAssignments.length)} note="Sau bộ lọc" /><CollectionMetric label="Đầu vào" value={processingTotals.input.toLocaleString("vi-VN")} note="raw được bàn giao" /><CollectionMetric label="VALID" value={processingTotals.valid.toLocaleString("vi-VN")} note="Đi gán nhãn" /><CollectionMetric label="REVIEW/REJECT" value={(processingTotals.review + processingTotals.rejected).toLocaleString("vi-VN")} note="Không đi thẳng" /></div><Card className="p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-black text-slate-950">Batch lớn</h3><p className="mt-1 text-xs font-semibold text-slate-500">Chọn batch lớn để xem batch con xử lý.</p></div><Badge className="bg-blue-50 text-blue-700">{isProcessingLoading ? "Đang tải" : processingBatchGroups.length + " batch lớn"}</Badge></div><div className="mt-4 grid gap-3">{processingBatchGroups.map((group) => <button key={group.id} type="button" onClick={() => handleOpenProcessingGroup(group.id)} className={cn("rounded-2xl border p-4 text-left transition", selectedProcessingParentId === group.id ? "border-blue-200 bg-blue-50" : "border-slate-100 bg-white hover:border-blue-200 hover:bg-blue-50/50")}><div className="flex flex-wrap items-start justify-between gap-2"><div><b className="font-mono text-sm text-slate-950">{group.label}</b><p className="mt-1 text-xs font-semibold text-slate-500">{group.sources.join(", ") || "--"} {"·"} {group.months.join(", ") || "--"} {"·"} {group.categories.length} category {group.target ? `· target ${group.target}` : ""}</p></div><div className="flex flex-wrap gap-2"><Badge className="bg-white text-slate-700">{group.assignments.length} batch con</Badge><Badge className={group.unlocked ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}>{group.unlocked ? `${group.unlocked} chưa khóa` : "Đã khóa hết"}</Badge></div></div><div className="mt-3 flex justify-between text-xs font-bold text-slate-500"><span>{group.done}/{group.input} processed</span><span>{group.progress}%</span></div><Progress value={group.progress} className="mt-2 h-1.5" indicatorClassName="bg-blue-500" /><div className="mt-3 grid gap-2 text-xs font-bold text-slate-500 md:grid-cols-4"><span>Đang xử lý: {group.processing}</span><span>Đã nộp: {group.submitted}</span><span>VALID: {group.valid}</span><span>REVIEW/REJECT: {group.review + group.rejected}</span></div></button>)}{!processingBatchGroups.length ? <div className="rounded-2xl bg-slate-50 p-8 text-center"><b className="text-slate-800">Không có batch theo bộ lọc hiện tại</b><div className="mt-3"><Button onClick={() => setProcessingBatchFilter("all")} className="h-9 bg-white px-4 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Bỏ lọc</Button></div></div> : null}</div></Card></div> : null}
+              {processingView === "list" ? <div className="grid gap-4"><div className="grid gap-3 md:grid-cols-5"><CollectionMetric label="Batch lớn" value={String(processingBatchGroups.length)} note="Theo batch PM giao" /><CollectionMetric label="Batch con" value={String(visibleAssignments.length)} note="Sau bộ lọc" /><CollectionMetric label="Đầu vào" value={processingTotals.input.toLocaleString("vi-VN")} note="raw được bàn giao" /><CollectionMetric label="VALID" value={processingTotals.valid.toLocaleString("vi-VN")} note="Đi gán nhãn" /><CollectionMetric label="REVIEW/REJECT" value={(processingTotals.review + processingTotals.rejected).toLocaleString("vi-VN")} note="Không đi thẳng" /></div><Card className="p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-black text-slate-950">Batch lớn</h3><p className="mt-1 text-xs font-semibold text-slate-500">Chọn batch lớn để xem batch con xử lý.</p></div><Badge className="bg-blue-50 text-blue-700">{isProcessingLoading ? "Đang tải" : processingBatchGroups.length + " batch lớn"}</Badge></div><div className="mt-4 grid gap-3">{sortedProcessingBatchGroups.map((group) => <button key={group.id} type="button" onClick={() => handleOpenProcessingGroup(group.id)} className={cn("rounded-2xl border p-4 text-left transition", selectedProcessingParentId === group.id ? "border-blue-200 bg-blue-50" : "border-slate-100 bg-white hover:border-blue-200 hover:bg-blue-50/50")}><div className="flex flex-wrap items-start justify-between gap-2"><div><b className="font-mono text-sm text-slate-950">{group.label}</b><p className="mt-1 text-xs font-semibold text-slate-500">{group.sources.join(", ") || "--"} {"·"} {group.months.join(", ") || "--"} {"·"} {group.categories.length} category {group.target ? `· target ${group.target}` : ""}</p></div><div className="flex flex-wrap gap-2"><Badge className="bg-white text-slate-700">{group.assignments.length} batch con</Badge><Badge className={processingGroupStatus(group).className}>{processingGroupStatus(group).label}</Badge></div></div><div className="mt-3 flex justify-between text-xs font-bold text-slate-500"><span>{group.done}/{group.input} processed</span><span>{group.progress}%</span></div><Progress value={group.progress} className="mt-2 h-1.5" indicatorClassName="bg-blue-500" /><div className="mt-3 grid gap-2 text-xs font-bold text-slate-500 md:grid-cols-4"><span>Đang xử lý: {group.processing}</span><span>Đã nộp: {group.submitted}</span><span>VALID: {group.valid}</span><span>REVIEW/REJECT: {group.review + group.rejected}</span></div></button>)}{!processingBatchGroups.length ? <div className="rounded-2xl bg-slate-50 p-8 text-center"><b className="text-slate-800">Không có batch theo bộ lọc hiện tại</b><div className="mt-3"><Button onClick={() => setProcessingBatchFilter("all")} className="h-9 bg-white px-4 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Bỏ lọc</Button></div></div> : null}</div></Card></div> : null}
 
               {processingView === "group-info" && selectedProcessingGroup ? <Card className="p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-wide text-blue-600">Thông tin batch lớn</p><h3 className="mt-1 font-mono text-lg font-black text-slate-950">{selectedProcessingGroup.label}</h3><p className="mt-2 text-sm font-semibold text-slate-500">{selectedProcessingGroup.sources.join(", ") || "--"} {"·"} {selectedProcessingGroup.months.join(", ") || "--"} {"·"} {selectedProcessingGroup.categories.length} category</p></div><div className="flex flex-wrap gap-2"><Button onClick={handleBackProcessing} className="bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">← Batch lớn</Button><Button onClick={handleShowProcessingRuns}>Xem batch con</Button></div></div><div className="mt-4 grid gap-3 md:grid-cols-5"><CollectionMetric label="Batch con" value={String(selectedProcessingGroup.assignments.length)} note="Trong batch lớn" /><CollectionMetric label="Raw" value={String(selectedProcessingGroup.input)} note="Đầu vào" /><CollectionMetric label="Đã xử lý" value={String(selectedProcessingGroup.done)} note="Có processed" /><CollectionMetric label="Chưa khóa" value={String(selectedProcessingGroup.unlocked)} note="Có thể nhận" /><CollectionMetric label="Tiến độ" value={selectedProcessingGroup.progress + "%"} note="Theo processed" /></div><Progress value={selectedProcessingGroup.progress} className="mt-4 h-2" indicatorClassName="bg-blue-500" /></Card> : null}
 
@@ -4047,7 +4077,7 @@ function ProcessingPanel({ accessToken, profile, activeMember }: { accessToken?:
             <div className="grid gap-3 md:grid-cols-4"><CollectionMetric label="Batch lớn" value={String(processingBatchGroups.length)} note="Nhóm theo batch thu thập" /><CollectionMetric label="Batch con" value={String(visibleAssignments.length)} note="Có thể nhận/xem" /><CollectionMetric label="Raw đầu vào" value={processingTotals.input.toLocaleString("vi-VN")} note="Từ snapshot" /><CollectionMetric label="Cần xử lý" value={(processingTotals.input - processingTotals.valid - processingTotals.review - processingTotals.rejected).toLocaleString("vi-VN")} note="Chưa có processed" /></div>
             <Card className="p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-black text-slate-950">Lượng việc mọi người đang giữ</h3><p className="mt-1 text-xs font-semibold text-slate-500">Dùng để cân nhắc trước khi nhận thêm; hệ thống chưa tự thu hồi hoặc khóa nhận.</p></div><Badge className="bg-blue-50 text-blue-700">{publicProcessorRows.length} processor</Badge></div><div className="mt-3 grid gap-2 md:grid-cols-4">{publicProcessorRows.map((item) => { const tone = item.heldRaw > 50 ? "bg-rose-50 ring-rose-200" : item.heldRaw > 20 ? "bg-amber-50 ring-amber-200" : "bg-emerald-50 ring-emerald-200"; return <div key={item.code} className={cn("rounded-2xl p-3 ring-1", tone)}><div className="flex items-center justify-between gap-2"><b className="font-mono text-sm text-slate-950">{item.code}</b><Badge className="bg-white text-slate-700">{item.heldBatches} batch</Badge></div><b className="mt-3 block text-xl text-slate-950">{item.heldRaw} raw đang giữ</b><div className="mt-2 flex justify-between text-[11px] font-bold text-slate-500"><span>Đã nộp {item.submitted}</span><span>Processed {item.processed}</span></div></div>; })}</div></Card>
             <div className="flex flex-wrap gap-2">{processingBatchFilterOptions.map((option) => <button key={option.value} type="button" onClick={() => setProcessingBatchFilter(option.value)} className={cn("rounded-full px-3 py-2 text-xs font-black ring-1 transition", processingBatchFilter === option.value ? "bg-blue-600 text-white ring-blue-600" : "bg-white text-slate-600 ring-slate-200 hover:bg-blue-50")}>{option.label} <span className="ml-1 opacity-70">{processingFilterCounts[option.value as keyof typeof processingFilterCounts] ?? 0}</span></button>)}</div>
-            <div className="grid gap-3">{processingBatchGroups.map((group) => <button key={group.id} type="button" onClick={() => handleOpenProcessingGroup(group.id)} className={cn("rounded-2xl border p-4 text-left transition", selectedProcessingParentId === group.id ? "border-blue-200 bg-blue-50" : "border-slate-100 bg-white hover:border-blue-200 hover:bg-blue-50/50")}><div className="flex flex-wrap items-start justify-between gap-2"><div><b className="font-mono text-sm text-slate-950">{group.label}</b><p className="mt-1 text-xs font-semibold text-slate-500">{group.sources.join(", ") || "--"} {"·"} {group.months.join(", ") || "--"} {"·"} {group.categories.length} category {"·"} collector {group.collectors.join(", ") || "--"}</p></div><div className="flex flex-wrap gap-2"><Badge className="bg-white text-slate-700">{group.assignments.length} batch con</Badge><Badge className={group.unlocked ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}>{group.unlocked ? `${group.unlocked} chưa khóa` : "Đã khóa hết"}</Badge></div></div><div className="mt-3 flex justify-between text-xs font-bold text-slate-500"><span>{group.done}/{group.input} processed</span><span>{group.progress}%</span></div><Progress value={group.progress} className="mt-2 h-1.5" indicatorClassName="bg-blue-500" /><div className="mt-3 grid gap-2 text-xs font-bold text-slate-500 md:grid-cols-4"><span>Đang xử lý: {group.processing}</span><span>Đã nộp: {group.submitted}</span><span>VALID: {group.valid}</span><span>REVIEW/REJECT: {group.review + group.rejected}</span></div></button>)}{!processingBatchGroups.length ? <div className="rounded-2xl bg-slate-50 p-8 text-center"><b className="text-slate-800">Không có batch theo bộ lọc hiện tại</b><div className="mt-3"><Button onClick={() => setProcessingBatchFilter("all")} className="h-9 bg-white px-4 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Bỏ lọc</Button></div></div> : null}</div>
+            <div className="grid gap-3">{sortedProcessingBatchGroups.map((group) => <button key={group.id} type="button" onClick={() => handleOpenProcessingGroup(group.id)} className={cn("rounded-2xl border p-4 text-left transition", selectedProcessingParentId === group.id ? "border-blue-200 bg-blue-50" : "border-slate-100 bg-white hover:border-blue-200 hover:bg-blue-50/50")}><div className="flex flex-wrap items-start justify-between gap-2"><div><b className="font-mono text-sm text-slate-950">{group.label}</b><p className="mt-1 text-xs font-semibold text-slate-500">{group.sources.join(", ") || "--"} {"·"} {group.months.join(", ") || "--"} {"·"} {group.categories.length} category {"·"} collector {group.collectors.join(", ") || "--"}</p></div><div className="flex flex-wrap gap-2"><Badge className="bg-white text-slate-700">{group.assignments.length} batch con</Badge><Badge className={processingGroupStatus(group).className}>{processingGroupStatus(group).label}</Badge></div></div><div className="mt-3 flex justify-between text-xs font-bold text-slate-500"><span>{group.done}/{group.input} processed</span><span>{group.progress}%</span></div><Progress value={group.progress} className="mt-2 h-1.5" indicatorClassName="bg-blue-500" /><div className="mt-3 grid gap-2 text-xs font-bold text-slate-500 md:grid-cols-4"><span>Đang xử lý: {group.processing}</span><span>Đã nộp: {group.submitted}</span><span>VALID: {group.valid}</span><span>REVIEW/REJECT: {group.review + group.rejected}</span></div></button>)}{!processingBatchGroups.length ? <div className="rounded-2xl bg-slate-50 p-8 text-center"><b className="text-slate-800">Không có batch theo bộ lọc hiện tại</b><div className="mt-3"><Button onClick={() => setProcessingBatchFilter("all")} className="h-9 bg-white px-4 text-xs text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Bỏ lọc</Button></div></div> : null}</div>
           </CardContent>
         </Card> : null}
 
@@ -5740,9 +5770,32 @@ function BatchCollectionProgress({ batch }: { batch: AssignmentBatchItem }) {
 
 function BatchProcessingProgress({ batch }: { batch: AssignmentBatchItem }) {
   const rows = batch.processingProgress ?? [];
+  const [sortMode, setSortMode] = useState<"priority" | "recent" | "completed" | "progress">("priority");
   const totalInput = rows.reduce((sum, row) => sum + row.input, 0);
   const totalProcessed = rows.reduce((sum, row) => sum + row.processed, 0);
   const totalRuns = rows.reduce((sum, row) => sum + row.runCount, 0);
+
+  const sortedRows = useMemo(() => {
+    const statusRank = (row: (typeof rows)[number]) => {
+      if (row.runCount === 0 || row.activeRuns > 0 || row.processed < row.input) return 0;
+      if (row.processed >= row.input && row.input > 0) return 2;
+      return 1;
+    };
+    return [...rows].sort((left, right) => {
+      if (sortMode === "recent") return String(right.lastActivityAt ?? "").localeCompare(String(left.lastActivityAt ?? ""));
+      if (sortMode === "completed") {
+        const leftComplete = left.input > 0 && left.processed >= left.input ? 1 : 0;
+        const rightComplete = right.input > 0 && right.processed >= right.input ? 1 : 0;
+        return rightComplete - leftComplete || right.processed - left.processed;
+      }
+      if (sortMode === "progress") {
+        const leftRatio = left.input > 0 ? left.processed / left.input : 0;
+        const rightRatio = right.input > 0 ? right.processed / right.input : 0;
+        return rightRatio - leftRatio || left.code.localeCompare(right.code);
+      }
+      return statusRank(left) - statusRank(right) || left.processed - right.processed || left.code.localeCompare(right.code);
+    });
+  }, [rows, sortMode]);
 
   const runStatusLabel = (status: string) => {
     if (status === "PROCESSING") return "Đang xử lý";
@@ -5758,10 +5811,21 @@ function BatchProcessingProgress({ batch }: { batch: AssignmentBatchItem }) {
           <b className="text-sm text-slate-950">Tiến độ xử lý theo nhân sự</b>
           <p className="mt-1 text-xs font-semibold text-slate-500">{totalProcessed}/{totalInput} processed · {totalRuns} batch con đã được nhận</p>
         </div>
-        <Badge className="bg-violet-50 text-violet-700">Dữ liệu thật</Badge>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <label className="flex items-center gap-1 text-[0.68rem] font-bold text-slate-500">
+            <span>Sắp xếp</span>
+            <select value={sortMode} onChange={(event) => setSortMode(event.target.value as typeof sortMode)} className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[0.68rem] font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-violet-200">
+              <option value="priority">Ưu tiên việc cần làm</option>
+              <option value="recent">Mới cập nhật</option>
+              <option value="completed">Đã hoàn tất trước</option>
+              <option value="progress">Theo tiến độ cao → thấp</option>
+            </select>
+          </label>
+          <Badge className="bg-violet-50 text-violet-700">Dữ liệu thật</Badge>
+        </div>
       </div>
       <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-        {rows.map((row) => {
+        {sortedRows.map((row) => {
           const progress = row.input > 0 ? Math.min(100, Math.round((row.processed / row.input) * 100)) : 0;
           return (
             <details key={row.code} className="rounded-xl bg-slate-50 p-3 open:bg-white open:ring-1 open:ring-violet-100">

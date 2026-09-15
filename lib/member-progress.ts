@@ -26,6 +26,17 @@ function codeFromEmail(email: string | null | undefined) {
   return /^(C|P|A)\d{2}$/.test(code) ? code : "";
 }
 
+function processingRunOwnerCode(run: any) {
+  return String(run?.assigned_processor_code ?? "").trim().toUpperCase();
+}
+
+function belongsToProcessingMember(row: any, runById: Map<string, any>, member: ProgressMember) {
+  const run = runById.get(row.processing_run_id);
+  const runOwnerCode = processingRunOwnerCode(run);
+  if (runOwnerCode) return runOwnerCode === member.code;
+  return row.reviewer_id === member.profileId;
+}
+
 async function all(table: string, columns: string) {
   if (!supabaseAdmin) throw new Error("Thiếu cấu hình Supabase server.");
   const rows: any[] = [];
@@ -137,7 +148,7 @@ function memberHistory(dataset: ProgressDataset, member: ProgressMember): Progre
   }
 
   if (member.role === "PROCESSING") {
-    return dataset.processedSamples.filter((row) => row.reviewer_id === member.profileId || (!row.reviewer_id && String(runById.get(row.processing_run_id)?.assigned_processor_code).toUpperCase() === member.code)).map((row) => {
+    return dataset.processedSamples.filter((row) => belongsToProcessingMember(row, runById, member)).map((row) => {
       const run = runById.get(row.processing_run_id);
       const batch = collectionBatchById.get(run?.collection_batch_id);
       const projectBatch = projectBatchById.get(batch?.project_batch_id);
@@ -185,7 +196,8 @@ function memberWorkload(dataset: ProgressDataset, member: ProgressMember) {
     return { assignedTarget, inProgress: dataset.collectionBatches.filter((row) => String(row.assignee_code).toUpperCase() === member.code && row.status === "OPEN").length, drafts: 0, issues: ownRaw.filter((row) => row.drive_upload_status !== "SUCCESS" || row.page_status === "review" || row.page_status === "error").length };
   }
   if (member.role === "PROCESSING") {
-    const ownSamples = dataset.processedSamples.filter((row) => row.reviewer_id === member.profileId);
+    const runById = new Map(dataset.processingRuns.map((row) => [row.id, row]));
+    const ownSamples = dataset.processedSamples.filter((row) => belongsToProcessingMember(row, runById, member));
     return { assignedTarget, inProgress: dataset.processingRuns.filter((row) => String(row.assigned_processor_code).toUpperCase() === member.code && row.status === "PROCESSING").length, drafts: 0, issues: ownSamples.filter((row) => row.overall_status === "REVIEW" || row.overall_status === "REJECTED").length };
   }
   const ownAssignments = dataset.annotationAssignments.filter((row) => row.annotator_id === member.profileId);
