@@ -1,0 +1,5 @@
+_codex_tmp/
+codex.patch
+.next_stale_*/
+_tmp_maintenance_repair_*/
+_tmp_drive_repair_*.json
