@@ -1,5 +1,7 @@
 ﻿import { createSign } from "crypto";
 import { readFileSync } from "fs";
+import { withDriveFolderLock } from "@/lib/drive-folder-lock";
+import { withDriveManifestLock } from "@/lib/drive-manifest-lock";
 import { DATASET_SCHEMA } from "@/lib/viclickstance-schema";
 
 type ServiceAccountKey = {
@@ -70,6 +72,7 @@ const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 let cachedKey: ServiceAccountKey | null = null;
 let cachedToken: DriveToken | null = null;
 let cachedTokenKey: "oauth" | "service-account" | null = null;
+const pendingFolderCreates = new Map<string, Promise<DriveFile>>();
 
 function invalidateCachedToken(accessToken: string) {
   if (cachedToken?.accessToken === accessToken) { cachedToken = null; cachedTokenKey = null; }
@@ -343,7 +346,17 @@ export async function ensureDriveFolderPath(path: string, rootFolderId = process
   let parentId = rootFolderId;
   let current: DriveFile | null = null;
   for (const part of parts) {
-    current = await findChild(parentId, part, FOLDER_MIME) ?? await createFolder(parentId, part);
+    const folderKey = `${parentId}:${part}`;
+    let pending = pendingFolderCreates.get(folderKey);
+    if (!pending) {
+      pending = withDriveFolderLock(parentId, part, async () => await findChild(parentId, part, FOLDER_MIME) ?? await createFolder(parentId, part));
+      pendingFolderCreates.set(folderKey, pending);
+    }
+    try {
+      current = await pending;
+    } finally {
+      if (pendingFolderCreates.get(folderKey) === pending) pendingFolderCreates.delete(folderKey);
+    }
     parentId = current.id;
   }
   return current ?? driveFetch<DriveFile>(`${DRIVE_API_BASE}/files/${rootFolderId}?fields=id,name,mimeType,webViewLink&supportsAllDrives=true`);
@@ -590,12 +603,16 @@ export async function ensureCollectionRawDriveStructure(input: { sourceId: strin
   const logsFolder = await ensureDriveFolderPath(`${basePath}/logs`);
   const masterFolder = await ensureDriveFolderPath("02_Raw_Data/Master_Manifests");
 
-  await createDriveFile(metadataFolder.id, `articles_raw_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.articlesRaw]));
-  await createDriveFile(metadataFolder.id, `image_manifest_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.imageManifest]));
-  await createDriveFile(logsFolder.id, `crawl_log_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.crawlLog]));
-  await createDriveFile(masterFolder.id, "articles_raw_master.csv", recordsToCsv([], [...DATASET_SCHEMA.articlesRaw]));
-  await createDriveFile(masterFolder.id, "image_manifest_master.csv", recordsToCsv([], [...DATASET_SCHEMA.imageManifest]));
-  await createDriveFile(masterFolder.id, "crawl_log_master.csv", recordsToCsv([], [...DATASET_SCHEMA.crawlLog]));
+  await withDriveManifestLock(`source:${input.sourceId}:${input.month}`, async () => {
+    await createDriveFile(metadataFolder.id, `articles_raw_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.articlesRaw]));
+    await createDriveFile(metadataFolder.id, `image_manifest_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.imageManifest]));
+    await createDriveFile(logsFolder.id, `crawl_log_${input.sourceId}_${input.month}.csv`, recordsToCsv([], [...DATASET_SCHEMA.crawlLog]));
+  });
+  await withDriveManifestLock("master", async () => {
+    await createDriveFile(masterFolder.id, "articles_raw_master.csv", recordsToCsv([], [...DATASET_SCHEMA.articlesRaw]));
+    await createDriveFile(masterFolder.id, "image_manifest_master.csv", recordsToCsv([], [...DATASET_SCHEMA.imageManifest]));
+    await createDriveFile(masterFolder.id, "crawl_log_master.csv", recordsToCsv([], [...DATASET_SCHEMA.crawlLog]));
+  });
 
   return { basePath, metadataFolder, htmlFolder, imagesFolder, logsFolder, masterFolder };
 }
@@ -609,12 +626,16 @@ export async function uploadCollectionRawToDrive(input: CollectionDriveSnapshotI
 
   files.push(await createDriveFile(htmlFolder.id, input.htmlFileName, input.htmlContent, "application/gzip"));
   files.push(await createDriveFile(imagesFolder.id, input.imageFileName, Buffer.from(input.imageUpload.base64, "base64"), input.imageUpload.mimeType || "application/octet-stream"));
-  files.push(await appendCsvFile(metadataFolder.id, `articles_raw_${input.sourceId}_${input.month}.csv`, input.rows.articlesRaw));
-  files.push(await appendCsvFile(metadataFolder.id, `image_manifest_${input.sourceId}_${input.month}.csv`, input.rows.imageManifest));
-  files.push(await appendCsvFile(logsFolder.id, `crawl_log_${input.sourceId}_${input.month}.csv`, input.rows.crawlLog));
-  files.push(await appendCsvFile(masterFolder.id, "articles_raw_master.csv", input.rows.articlesRaw));
-  files.push(await appendCsvFile(masterFolder.id, "image_manifest_master.csv", input.rows.imageManifest));
-  files.push(await appendCsvFile(masterFolder.id, "crawl_log_master.csv", input.rows.crawlLog));
+  await withDriveManifestLock(`source:${input.sourceId}:${input.month}`, async () => {
+    files.push(await appendCsvFile(metadataFolder.id, `articles_raw_${input.sourceId}_${input.month}.csv`, input.rows.articlesRaw));
+    files.push(await appendCsvFile(metadataFolder.id, `image_manifest_${input.sourceId}_${input.month}.csv`, input.rows.imageManifest));
+    files.push(await appendCsvFile(logsFolder.id, `crawl_log_${input.sourceId}_${input.month}.csv`, input.rows.crawlLog));
+  });
+  await withDriveManifestLock("master", async () => {
+    files.push(await appendCsvFile(masterFolder.id, "articles_raw_master.csv", input.rows.articlesRaw));
+    files.push(await appendCsvFile(masterFolder.id, "image_manifest_master.csv", input.rows.imageManifest));
+    files.push(await appendCsvFile(masterFolder.id, "crawl_log_master.csv", input.rows.crawlLog));
+  });
 
   return { basePath, metadataFolder, htmlFolder, imagesFolder, logsFolder, masterFolder, files };
 }

@@ -2,7 +2,6 @@ import { createHash } from "crypto";
 import { gzipSync } from "zlib";
 import sharp from "sharp";
 import { fetchArticlePage } from "@/lib/article-page-fetch";
-import { withRawDriveManifestLock } from "@/lib/drive-manifest-lock";
 import { isGoogleDriveConfigured, uploadCollectionRawToDrive } from "@/lib/google-drive";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { DATASET_SCHEMA } from "@/lib/viclickstance-schema";
@@ -136,7 +135,7 @@ export async function retryCollectionRawDrive(rawId: string) {
     updated_at: now
   } as Record<string, unknown>;
 
-  const drive = await withRawDriveManifestLock(() => uploadCollectionRawToDrive({
+  const drive = await uploadCollectionRawToDrive({
     rawId,
     sourceId: text(raw.source_id),
     sourceName: text(raw.source_name),
@@ -150,7 +149,7 @@ export async function retryCollectionRawDrive(rawId: string) {
     },
     imageUpload: { base64: normalizedImage.bytes.toString("base64"), mimeType: normalizedImage.mimeType },
     htmlContent: gzipSync(Buffer.from(page.html, "utf8"))
-  }));
+  });
 
   const [{ error: rawUpdateError }, { error: imageUpdateError }] = await Promise.all([
     supabaseAdmin.from("raw_articles").update({ thumbnail_url: resolvedImageUrl, drive_upload_status: "SUCCESS", drive_error: null, drive_uploaded_at: now }).eq("raw_id", rawId),

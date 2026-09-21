@@ -589,7 +589,7 @@ export async function POST(request: Request) {
         }
 
         for (const assignmentChunk of chunkValues(assignmentsForDrive, 3)) {
-          await Promise.all(assignmentChunk.map(async (assignment) => {
+          for (const assignment of assignmentChunk) {
             const drive = await ensureAssignmentDriveManifest(assignment as any);
             const fileManifest = { ...(assignment.file_manifest ?? {}), drive };
             const { error } = await supabaseAdmin!
@@ -597,7 +597,7 @@ export async function POST(request: Request) {
               .update({ file_manifest: fileManifest })
               .eq("id", assignment.id);
             if (error) throw new Error(error.message);
-          }));
+          }
         }
       } catch (error) {
         console.error("Assignment batch Drive sync failed", { projectBatchCode, error });

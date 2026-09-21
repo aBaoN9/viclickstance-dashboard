@@ -1,6 +1,5 @@
 import { createHash } from "crypto";
 import { gzipSync } from "zlib";
-import { after } from "next/server";
 import sharp from "sharp";
 import { z } from "zod";
 import { fetchArticlePage } from "@/lib/article-page-fetch";
@@ -10,10 +9,8 @@ import { acquireCollectionBatchSaveLock, CollectionSaveBusyError } from "@/lib/c
 import { normalizeGuideUrl, publicationMonthInVietnam, rawIdIdentity } from "@/lib/collection-guide-validation";
 import { maintenanceResponseForRole } from "@/lib/maintenance";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { withRawDriveManifestLock } from "@/lib/drive-manifest-lock";
 import { isGoogleDriveConfigured, rawDriveBasePath, uploadCollectionRawToDrive } from "@/lib/google-drive";
 import { elapsedMs, enqueueRetryJob, errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
-import { processRetryJobs } from "@/lib/retry-jobs";
 import { officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
 
@@ -496,7 +493,7 @@ export async function POST(request: Request) {
           },
           crawlLog: rows.crawlLog
         };
-        driveResult = await withRawDriveManifestLock(() => uploadCollectionRawToDrive({
+        driveResult = await uploadCollectionRawToDrive({
           rawId,
           sourceId,
           sourceName,
@@ -506,7 +503,7 @@ export async function POST(request: Request) {
           rows: normalizedRows,
           imageUpload: preparedImageUpload ? { base64: preparedImageUpload.base64, mimeType: preparedImageUpload.mimeType } : null,
           htmlContent
-        }));
+        });
         driveStatus = "SUCCESS";
       } catch (error) {
         driveStatus = "FAILED";
@@ -526,13 +523,7 @@ export async function POST(request: Request) {
         driveWarning = `${driveWarning} Hàng retry chưa tạo được; hãy báo PM kèm mã lỗi.`.trim();
         await logOperationalEvent({ requestId: `${requestId}:queue`, severity: "ERROR", area: "DRIVE", action: "COLLECTION_SYNC_QUEUE", status: "FAILED", message: "Không tạo được hàng chờ đồng bộ Drive cho raw.", rawId, batchId: selectedBatch.id });
       } else {
-        after(async () => {
-          try {
-            await processRetryJobs(2);
-          } catch (retryError) {
-            await logOperationalEvent({ requestId: `${requestId}:drive`, severity: "WARNING", area: "DRIVE", action: "COLLECTION_SYNC_DISPATCH", status: "RETRY_QUEUED", message: errorMessage(retryError, "Chưa chạy được worker đồng bộ Drive."), rawId, batchId: selectedBatch.id });
-          }
-        });
+        await logOperationalEvent({ requestId: `${requestId}:drive`, severity: "INFO", area: "DRIVE", action: "COLLECTION_SYNC_QUEUE", status: "RETRY_QUEUED", message: "Đã đưa raw vào hàng retry; cron sẽ xử lý tuần tự để tránh tranh chấp manifest.", rawId, batchId: selectedBatch.id });
       }
     }
     await logOperationalEvent({
