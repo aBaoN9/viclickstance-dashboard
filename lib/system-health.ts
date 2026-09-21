@@ -54,6 +54,22 @@ function eventResolutionKey(event: OperationalEvent) {
   return [event.area, event.action, memberCode, entityId].join("::");
 }
 
+async function loadCompletedRetryRows(since: string) {
+  if (!supabaseAdmin) return [] as Array<{ entity_id: string; completed_at: string | null }>;
+  const rows: Array<{ entity_id: string; completed_at: string | null }> = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabaseAdmin
+      .from("system_retry_jobs")
+      .select("entity_id,completed_at")
+      .eq("status", "COMPLETED")
+      .gte("completed_at", since)
+      .range(from, from + 999);
+    if (error) throw error;
+    rows.push(...(data ?? []));
+    if ((data ?? []).length < 1000) return rows;
+  }
+}
+
 export function vietnamDateKey(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
@@ -91,7 +107,7 @@ export async function loadSystemHealth() {
   const [
     eventResult,
     retryResult,
-    completedRetryResult,
+    completedRetryRows,
     snapshotResult,
     failedDriveResult,
     pendingDriveResult,
@@ -111,7 +127,7 @@ export async function loadSystemHealth() {
   ] = await Promise.all([
     supabaseAdmin.from("system_events").select("id,request_id,severity,area,action,status,message,member_code,batch_id,raw_id,sample_id,duration_ms,details,created_at").gte("created_at", since7d).in("severity", ["WARNING", "ERROR"]).order("created_at", { ascending: false }).limit(120),
     supabaseAdmin.from("system_retry_jobs").select("id,dedupe_key,job_type,entity_id,status,revision,attempts,max_attempts,next_attempt_at,last_error,created_at,updated_at,completed_at").order("updated_at", { ascending: false }).limit(100),
-    supabaseAdmin.from("system_retry_jobs").select("entity_id,completed_at").eq("status", "COMPLETED").gte("completed_at", since7d),
+    loadCompletedRetryRows(since7d),
     supabaseAdmin.from("system_daily_snapshots").select("snapshot_date,metrics,generated_at").order("snapshot_date", { ascending: false }).limit(14),
     supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }).eq("drive_upload_status", "FAILED"),
     supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }).in("drive_upload_status", ["PENDING", "SKIPPED"]),
@@ -130,7 +146,7 @@ export async function loadSystemHealth() {
     supabaseAdmin.rpc("viclick_dashboard_summary", { p_scope: "overall" })
   ]);
 
-  const firstError = [eventResult, retryResult, completedRetryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, rawTotalResult, rawSuccessResult, processingReadyTotalResult, processingReadyMissingPathResult, annotationBatchTotalResult, annotationBatchMissingPathResult, dashboardResult].find((result) => result.error)?.error;
+  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, rawTotalResult, rawSuccessResult, processingReadyTotalResult, processingReadyMissingPathResult, annotationBatchTotalResult, annotationBatchMissingPathResult, dashboardResult].find((result) => result.error)?.error;
   if (firstError) throw firstError;
 
   const events = (eventResult.data ?? []) as OperationalEvent[];
@@ -142,7 +158,7 @@ export async function loadSystemHealth() {
     if (!latestSuccessByKey.has(key)) latestSuccessByKey.set(key, event);
   }
   const completedRetryByEntity = new Map<string, string>();
-  for (const job of completedRetryResult.data ?? []) {
+  for (const job of completedRetryRows) {
     if (!job.completed_at) continue;
     const previous = completedRetryByEntity.get(job.entity_id);
     if (!previous || previous < job.completed_at) completedRetryByEntity.set(job.entity_id, job.completed_at);
