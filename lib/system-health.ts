@@ -91,6 +91,7 @@ export async function loadSystemHealth() {
   const [
     eventResult,
     retryResult,
+    completedRetryResult,
     snapshotResult,
     failedDriveResult,
     pendingDriveResult,
@@ -110,6 +111,7 @@ export async function loadSystemHealth() {
   ] = await Promise.all([
     supabaseAdmin.from("system_events").select("id,request_id,severity,area,action,status,message,member_code,batch_id,raw_id,sample_id,duration_ms,details,created_at").gte("created_at", since7d).in("severity", ["WARNING", "ERROR"]).order("created_at", { ascending: false }).limit(120),
     supabaseAdmin.from("system_retry_jobs").select("id,dedupe_key,job_type,entity_id,status,revision,attempts,max_attempts,next_attempt_at,last_error,created_at,updated_at,completed_at").order("updated_at", { ascending: false }).limit(100),
+    supabaseAdmin.from("system_retry_jobs").select("entity_id,completed_at").eq("status", "COMPLETED").gte("completed_at", since7d),
     supabaseAdmin.from("system_daily_snapshots").select("snapshot_date,metrics,generated_at").order("snapshot_date", { ascending: false }).limit(14),
     supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }).eq("drive_upload_status", "FAILED"),
     supabaseAdmin.from("raw_articles").select("raw_id", { count: "exact", head: true }).in("drive_upload_status", ["PENDING", "SKIPPED"]),
@@ -128,7 +130,7 @@ export async function loadSystemHealth() {
     supabaseAdmin.rpc("viclick_dashboard_summary", { p_scope: "overall" })
   ]);
 
-  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, rawTotalResult, rawSuccessResult, processingReadyTotalResult, processingReadyMissingPathResult, annotationBatchTotalResult, annotationBatchMissingPathResult, dashboardResult].find((result) => result.error)?.error;
+  const firstError = [eventResult, retryResult, completedRetryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, rawTotalResult, rawSuccessResult, processingReadyTotalResult, processingReadyMissingPathResult, annotationBatchTotalResult, annotationBatchMissingPathResult, dashboardResult].find((result) => result.error)?.error;
   if (firstError) throw firstError;
 
   const events = (eventResult.data ?? []) as OperationalEvent[];
@@ -140,8 +142,8 @@ export async function loadSystemHealth() {
     if (!latestSuccessByKey.has(key)) latestSuccessByKey.set(key, event);
   }
   const completedRetryByEntity = new Map<string, string>();
-  for (const job of retryJobs) {
-    if (job.status !== "COMPLETED" || !job.completed_at) continue;
+  for (const job of completedRetryResult.data ?? []) {
+    if (!job.completed_at) continue;
     const previous = completedRetryByEntity.get(job.entity_id);
     if (!previous || previous < job.completed_at) completedRetryByEntity.set(job.entity_id, job.completed_at);
   }
@@ -155,7 +157,9 @@ export async function loadSystemHealth() {
   const resolvedEvents: ResolvedOperationalEvent[] = [];
   for (const event of events) {
     const laterSuccess = latestSuccessByKey.get(eventResolutionKey(event));
-    const retryCompletedAt = event.area === "DRIVE" ? completedRetryByEntity.get(eventEntityId(event)) : undefined;
+    const retryCompletedAt = event.area === "DRIVE" || ["DRIVE_PENDING", "DRIVE_FAILED"].includes(event.status)
+      ? completedRetryByEntity.get(eventEntityId(event))
+      : undefined;
     const processingCompletedAt = event.area === "PROCESSING" && event.status === "DRIVE_FAILED" && event.batch_id ? completedProcessingByCode.get(event.batch_id) : undefined;
     const resolvedAt = [laterSuccess?.created_at, retryCompletedAt, processingCompletedAt]
       .filter((value): value is string => Boolean(value && value > event.created_at))
