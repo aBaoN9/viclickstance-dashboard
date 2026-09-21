@@ -112,8 +112,9 @@ function splitEvidence(value: string) {
 }
 
 function evidenceAppearsInHeadline(headline: string, evidence: string) {
-  const normalizedHeadline = headline.toLocaleLowerCase("vi-VN");
-  return splitEvidence(evidence).every((span) => normalizedHeadline.includes(span.toLocaleLowerCase("vi-VN")));
+  const normalize = (value: string) => value.normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase("vi-VN");
+  const normalizedHeadline = normalize(headline);
+  return splitEvidence(evidence).every((span) => normalizedHeadline.includes(normalize(span)));
 }
 
 function normalizeAnnotationRow(row: any) {
