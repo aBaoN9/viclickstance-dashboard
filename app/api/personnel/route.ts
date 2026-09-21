@@ -7,19 +7,21 @@ const teamLabels: Record<string, string> = {
   Management: "Qu\u1ea3n l\u00fd",
   Collection: "Thu th\u1eadp",
   Processing: "X\u1eed l\u00fd",
-  Annotation: "G\u00e1n nh\u00e3n"
+  Annotation: "G\u00e1n nh\u00e3n",
+  QualityControl: "Ki\u1ec3m so\u00e1t ch\u1ea5t l\u01b0\u1ee3ng"
 };
 
 const roleToTeam: Partial<Record<AppRole, string>> = {
   PROJECT_MANAGER: "Management",
   COLLECTION_MEMBER: "Collection",
   PROCESSING_MEMBER: "Processing",
-  ANNOTATION_MEMBER: "Annotation"
+  ANNOTATION_MEMBER: "Annotation",
+  QC_MEMBER: "QualityControl"
 };
 
 function codeFromEmail(email: string | null | undefined) {
   const local = email?.split("@")[0]?.toUpperCase() ?? "";
-  if (/^(PM|C|P|A)\d{2}$/.test(local)) return local;
+  if (/^(PM|C|P|A|Q)\d{2}$/.test(local)) return local;
   return "";
 }
 
@@ -86,7 +88,7 @@ export async function GET(request: Request) {
   const staffProfiles = (profilesResult.data ?? []).filter((profile) => {
     const email = emailById.get(profile.id) ?? null;
     const code = codeFromEmail(email);
-    return code === "PM01" || /^(C|P|A)\d{2}$/.test(code) || profile.role === "PROJECT_MANAGER";
+    return code === "PM01" || /^(C|P|A|Q)\d{2}$/.test(code) || profile.role === "PROJECT_MANAGER";
   });
 
   const members = await Promise.all(staffProfiles.map(async (profile) => {
@@ -108,7 +110,9 @@ export async function GET(request: Request) {
         ? await countProcessingSamples(profile.id, code)
         : team === "Annotation"
           ? await countAnnotationSubmissions(profile.id)
-          : 0;
+          : team === "QualityControl"
+            ? await countRows("qc_reviews", "reviewer_id", profile.id)
+            : 0;
 
     return {
       id: profile.id,

@@ -16,9 +16,13 @@ const roleMap: Record<string, { role: ProgressRole; label: string }> = {
 };
 
 const DAILY_KPI_TARGETS: Record<ProgressRole, { target: number; unit: string }> = {
-  COLLECTION: { target: 40, unit: "raw đã lưu" },
-  PROCESSING: { target: 30, unit: "mẫu đã xử lý" },
-  ANNOTATION: { target: 50, unit: "lượt đã nộp" }
+  COLLECTION: { target: 160, unit: "raw đã lưu" },
+  PROCESSING: { target: 135, unit: "mẫu đã xử lý" },
+  ANNOTATION: { target: 150, unit: "lượt đã nộp" }
+};
+
+const MEMBER_DAILY_KPI_OVERRIDES: Record<string, number> = {
+  C03: 170
 };
 
 function codeFromEmail(email: string | null | undefined) {
@@ -62,7 +66,8 @@ function shiftDateKey(dateKey: string, days: number) {
 }
 
 export function dailyKpiForMember(member: ProgressMember, achieved: number): DailyKpi {
-  const definition = DAILY_KPI_TARGETS[member.role];
+  const baseDefinition = DAILY_KPI_TARGETS[member.role];
+  const definition = { ...baseDefinition, target: MEMBER_DAILY_KPI_OVERRIDES[member.code] ?? baseDefinition.target };
   const percent = definition.target > 0 ? Math.min(100, Math.round((achieved / definition.target) * 100)) : 0;
   const status: DailyKpiStatus = achieved >= definition.target ? "ACHIEVED" : achieved >= definition.target * 0.7 ? "ON_TRACK" : "BEHIND";
   return { target: definition.target, achieved, percent, status, unit: definition.unit };

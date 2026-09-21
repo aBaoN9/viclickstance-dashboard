@@ -6,7 +6,7 @@ import { isManualQcOverridableIssue } from "@/lib/qc-workflow";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export async function POST(request: Request) {
-  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER"]);
+  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "QC_MEMBER"]);
   if ("response" in auth) return auth.response;
   try {
     const workspace = await loadQcWorkspaceData();

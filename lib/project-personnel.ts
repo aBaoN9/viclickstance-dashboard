@@ -1,7 +1,7 @@
 ﻿import { type AppRole } from "@/lib/auth-roles";
 import { type WorkspaceSection } from "@/lib/workspace-tabs";
 
-export type ProjectTeam = "Management" | "Collection" | "Processing" | "Annotation";
+export type ProjectTeam = "Management" | "Collection" | "Processing" | "Annotation" | "QualityControl";
 export type PersonnelAvailability = "Đang hoạt động" | "Tạm nghỉ" | "Không phân công";
 
 export type ProjectMember = {
@@ -34,7 +34,9 @@ const fallbackMembers = [
   { code: "A04", email: "a04@vcs.vn", name: "Annotator 04", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
   { code: "A05", email: "a05@vcs.vn", name: "Annotator 05", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
   { code: "A06", email: "a06@vcs.vn", name: "Annotator 06", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
-  { code: "A07", email: "a07@vcs.vn", name: "Annotator 07", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" }
+  { code: "A07", email: "a07@vcs.vn", name: "Annotator 07", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
+  { code: "Q01", email: "q01@vcs.vn", name: "QC 01", team: "QualityControl", roleLabel: "Kiểm soát chất lượng", appRole: "QC_MEMBER", defaultSection: "quality-control", responsibility: "QC Role 2 và Role 3; không quản trị hoặc giao việc" },
+  { code: "Q02", email: "q02@vcs.vn", name: "QC 02", team: "QualityControl", roleLabel: "Kiểm soát chất lượng", appRole: "QC_MEMBER", defaultSection: "quality-control", responsibility: "QC Role 2 và Role 3; không quản trị hoặc giao việc" }
 ] as const;
 
 export const projectMembers: ProjectMember[] = fallbackMembers.map((member) => ({

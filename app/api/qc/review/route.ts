@@ -52,7 +52,7 @@ async function createReannotationAssignment(sampleId: string) {
 }
 
 export async function POST(request: Request) {
-  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER"]);
+  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "QC_MEMBER"]);
   if ("response" in auth) return auth.response;
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ success: false, message: "Quyết định QC không hợp lệ.", issues: parsed.error.flatten() }, { status: 400 });

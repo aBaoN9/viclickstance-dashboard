@@ -98,7 +98,7 @@ async function downstreamUsage(sampleId: string) {
 }
 
 export async function GET(request: Request) {
-  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER"]);
+  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "QC_MEMBER"]);
   if ("response" in auth) return auth.response;
 
   try {
@@ -195,7 +195,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER"]);
+  const auth = await requireApiProfile(request, ["PROJECT_MANAGER", "STUDENT_LEADER", "QC_MEMBER"]);
   if ("response" in auth) return auth.response;
   const parsed = decisionSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ success: false, message: "Quyết định duyệt Role 2 chưa hợp lệ.", issues: parsed.error.flatten() }, { status: 400 });
