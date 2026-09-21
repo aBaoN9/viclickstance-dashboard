@@ -5514,7 +5514,11 @@ type BatchAssignmentItem = {
   status: string;
   dueDate: string;
   folderPath: string;
-  fileManifest?: { files?: string[] };
+  fileManifest?: {
+    files?: string[];
+    drive?: { folderId?: string; folderUrl?: string };
+    driveSync?: { status?: "PENDING" | "SYNCING" | "SUCCESS" | "FAILED"; error?: string; requiresAuth?: boolean };
+  };
 };
 
 type AssignmentBatchItem = {
@@ -5891,6 +5895,7 @@ function PersonnelPanel({ accessToken }: { accessToken?: string }) {
   const [planAnnotators, setPlanAnnotators] = useState<string[]>([]);
   const [isReviewingPlan, setIsReviewingPlan] = useState(false);
   const [isCreatingPlan, setIsCreatingPlan] = useState(false);
+  const [syncingDriveBatchId, setSyncingDriveBatchId] = useState("");
   const [planMessage, setPlanMessage] = useState("");
   const [personnelSubTab, setPersonnelSubTab] = useState<"create" | "history" | "members">("history");
 
@@ -5937,6 +5942,8 @@ function PersonnelPanel({ accessToken }: { accessToken?: string }) {
   const selectedMonths = useMemo(() => buildMonthRange(planStartMonth, planEndMonth), [planStartMonth, planEndMonth]);
   const estimatedChildBatches = planSourceIds.length * planCategoryCodes.length * selectedMonths.length * Math.max(1, planCollectors.length);
   const selectedHistory = batches.find((batch) => batch.id === selectedHistoryId) ?? batches[0] ?? null;
+  const selectedDriveReady = selectedHistory?.assignments.filter((assignment) => Boolean(assignment.fileManifest?.drive?.folderId)).length ?? 0;
+  const selectedDriveTotal = selectedHistory?.assignments.length ?? 0;
   const planStartDateLabel = monthBoundaryLabel(planStartMonth, "start");
   const planEndDateLabel = monthBoundaryLabel(planEndMonth, "end");
 
@@ -6037,6 +6044,28 @@ function PersonnelPanel({ accessToken }: { accessToken?: string }) {
     link.download = `${batches.find((batch) => batch.id === batchId)?.code ?? "batch"}_info.csv`;
     link.click();
     window.URL.revokeObjectURL(url);
+  };
+
+  const handleSyncBatchDrive = async (batchId: string) => {
+    if (!accessToken) return;
+    setSyncingDriveBatchId(batchId);
+    setPersonnelMessage("Đang đồng bộ các thư mục Drive còn thiếu...");
+    try {
+      const response = await fetch("/api/assignment-batches/drive-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken },
+        body: JSON.stringify({ batchId })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok && response.status !== 207) throw new Error(payload?.message || "Không đồng bộ lại được Drive.");
+      const summary = payload?.result?.summary;
+      setPersonnelMessage(summary ? `Drive đã sẵn sàng ${summary.ready}/${summary.total} thư mục.` : payload?.message || "Đã chạy đồng bộ Drive.");
+      await loadPersonnel();
+    } catch (error) {
+      setPersonnelMessage(error instanceof Error ? error.message : "Không đồng bộ lại được Drive.");
+    } finally {
+      setSyncingDriveBatchId("");
+    }
   };
 
 
@@ -6188,7 +6217,22 @@ function PersonnelPanel({ accessToken }: { accessToken?: string }) {
             <div className="grid max-h-72 gap-2 overflow-auto pr-1">
               {visibleHistoryBatches.length ? visibleHistoryBatches.map((batch) => <button key={batch.id} onClick={() => { setSelectedHistoryId(batch.id); setShowHistory(true); }} className={cn("rounded-2xl p-3 text-left ring-1 transition", selectedHistory?.id === batch.id ? "border-l-4 border-primary bg-gradient-to-r from-rose-50 to-sky-50 ring-2 ring-primary/35 shadow-[0_14px_36px_rgba(229,9,20,.12)]" : "bg-white ring-slate-100 hover:bg-slate-50")}><div className="flex items-center justify-between gap-2"><b className="text-sm text-slate-950">{batch.code}</b><span className="flex items-center gap-2">{selectedHistory?.id === batch.id ? <Badge className="bg-primary text-white">{"Đang chọn"}</Badge> : null}<Badge className="bg-white text-slate-700">{batch.status}</Badge></span></div><p className="mt-1 text-xs font-semibold text-slate-500">{batch.target} {"mẫu"} {"·"} {monthBoundaryLabel(batch.monthStart, "start")}{"→"}{monthBoundaryLabel(batch.monthEnd, "end")} {"·"} deadline {batch.deadline}</p></button>) : <div className="rounded-2xl bg-slate-50 p-5 text-center text-sm font-semibold text-slate-500">{"Chưa có batch nào."}</div>}
             </div>
-            {selectedHistory ? <div className="rounded-2xl bg-slate-50 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><b className="text-slate-950">{selectedHistory.code}</b><p className="mt-1 text-xs font-semibold text-slate-500">{selectedHistory.sourceIds.join(", ")} {"·"} {selectedHistory.categoryCodes.length} category</p></div><div className="flex flex-wrap gap-2"><Button onClick={() => handleExportBatch(selectedHistory.id)} className="h-9 text-xs">{"Xuất thông tin batch"}</Button><Button onClick={() => handleDeleteBatch(selectedHistory)} disabled={deletingBatchId === selectedHistory.id} className="h-9 bg-white text-rose-600 ring-1 ring-rose-200 hover:bg-rose-50 text-xs">{deletingBatchId === selectedHistory.id ? "Đang xóa..." : "Xóa batch"}</Button><Button onClick={() => handleForceDeleteBatch(selectedHistory)} disabled={deletingBatchId === selectedHistory.id} className="h-9 bg-rose-600 text-white hover:bg-rose-700 text-xs">{"Xóa cưỡng bức"}</Button></div></div><div className="mt-3 grid gap-2">{["COLLECTION", "PROCESSING", "ANNOTATION"].map((stage) => <details key={stage} className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-100"><summary className="cursor-pointer text-sm font-black text-slate-950">{stageLabel(stage)}</summary><div className="mt-2 grid gap-2">{selectedHistory.assignments.filter((item) => item.stage === stage).map((item) => <div key={item.id} className="grid gap-1 rounded-xl bg-slate-50 p-2 text-xs font-semibold text-slate-600"><div className="flex justify-between"><b className="text-slate-900">{item.memberCode}</b><span>{item.target} {"mẫu"}</span></div><span>STT {item.rangeStart}{"→"}{item.rangeEnd}</span><span className="truncate text-slate-500">{item.folderPath}</span></div>)}</div></details>)}</div><div className="mt-3"><BatchCollectionProgress batch={selectedHistory} /></div><div className="mt-3"><BatchProcessingProgress batch={selectedHistory} /></div><div className="mt-3"><BatchExpectedOutputs batchCode={selectedHistory.code} /></div></div> : null}
+            {selectedHistory ? <div className="rounded-2xl bg-slate-50 p-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2"><b className="text-slate-950">{selectedHistory.code}</b><Badge className={selectedDriveReady === selectedDriveTotal ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}>Drive {selectedDriveReady}/{selectedDriveTotal}</Badge></div>
+                  <p className="mt-1 text-xs font-semibold text-slate-500">{selectedHistory.sourceIds.join(", ")} {"·"} {selectedHistory.categoryCodes.length} category</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {selectedDriveReady < selectedDriveTotal ? <Button onClick={() => handleSyncBatchDrive(selectedHistory.id)} disabled={syncingDriveBatchId === selectedHistory.id} className="h-9 bg-amber-500 text-xs text-white hover:bg-amber-400"><RefreshCw className={cn("mr-2 h-4 w-4", syncingDriveBatchId === selectedHistory.id && "animate-spin")} />{syncingDriveBatchId === selectedHistory.id ? "Đang đồng bộ" : "Đồng bộ Drive"}</Button> : null}
+                  <Button onClick={() => handleExportBatch(selectedHistory.id)} className="h-9 text-xs">{"Xuất thông tin batch"}</Button>
+                  <Button onClick={() => handleDeleteBatch(selectedHistory)} disabled={deletingBatchId === selectedHistory.id} className="h-9 bg-white text-rose-600 ring-1 ring-rose-200 hover:bg-rose-50 text-xs">{deletingBatchId === selectedHistory.id ? "Đang xóa..." : "Xóa batch"}</Button>
+                  <Button onClick={() => handleForceDeleteBatch(selectedHistory)} disabled={deletingBatchId === selectedHistory.id} className="h-9 bg-rose-600 text-white hover:bg-rose-700 text-xs">{"Xóa cưỡng bức"}</Button>
+                </div>
+              </div>
+              <div className="mt-3 grid gap-2">{["COLLECTION", "PROCESSING", "ANNOTATION"].map((stage) => <details key={stage} className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-100"><summary className="cursor-pointer text-sm font-black text-slate-950">{stageLabel(stage)}</summary><div className="mt-2 grid gap-2">{selectedHistory.assignments.filter((item) => item.stage === stage).map((item) => <div key={item.id} className="grid gap-1 rounded-xl bg-slate-50 p-2 text-xs font-semibold text-slate-600"><div className="flex justify-between"><b className="text-slate-900">{item.memberCode}</b><span className="flex items-center gap-2"><Badge className={item.fileManifest?.drive?.folderId ? "bg-emerald-50 text-emerald-700" : item.fileManifest?.driveSync?.status === "FAILED" ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-700"}>{item.fileManifest?.drive?.folderId ? "Đã lưu Drive" : item.fileManifest?.driveSync?.requiresAuth ? "Cần cấp lại quyền Drive" : item.fileManifest?.driveSync?.status === "FAILED" ? "Lỗi Drive" : "Đang đồng bộ"}</Badge><span>{item.target} {"mẫu"}</span></span></div><span>STT {item.rangeStart}{"→"}{item.rangeEnd}</span><span className="truncate text-slate-500">{item.folderPath}</span>{item.fileManifest?.driveSync?.error ? <span className="text-rose-600">{item.fileManifest.driveSync.error}</span> : null}</div>)}</div></details>)}</div>
+              <div className="mt-3"><BatchCollectionProgress batch={selectedHistory} /></div><div className="mt-3"><BatchProcessingProgress batch={selectedHistory} /></div><div className="mt-3"><BatchExpectedOutputs batchCode={selectedHistory.code} /></div>
+            </div> : null}
           </CardContent>
         </Card> : null}
 

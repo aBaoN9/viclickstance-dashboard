@@ -1,3 +1,4 @@
+import { resumePendingAssignmentDriveSyncs } from "@/lib/assignment-drive-sync";
 import { errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
 import { processRetryJobs } from "@/lib/retry-jobs";
 
@@ -12,8 +13,24 @@ export async function GET(request: Request) {
   }
   const startedAt = performance.now();
   try {
-    const result = await processRetryJobs(8);
-    return responseWithRequestId({ success: true, result }, requestId);
+    const [retryJobs, assignmentBatches] = await Promise.all([
+      processRetryJobs(8),
+      resumePendingAssignmentDriveSyncs(6)
+    ]);
+    const failed = retryJobs.failed + assignmentBatches.failed;
+    if (assignmentBatches.attempted > 0) {
+      await logOperationalEvent({
+        requestId,
+        severity: failed ? "WARNING" : "INFO",
+        area: "DRIVE",
+        action: "CRON_ASSIGNMENT_SYNC",
+        status: failed ? "PARTIAL" : "SUCCESS",
+        message: `Cron tiếp tục ${assignmentBatches.attempted} manifest phân công: ${assignmentBatches.succeeded} thành công, ${assignmentBatches.failed} lỗi.`,
+        durationMs: Math.round(performance.now() - startedAt),
+        details: { attempted: assignmentBatches.attempted, succeeded: assignmentBatches.succeeded, failed: assignmentBatches.failed }
+      });
+    }
+    return responseWithRequestId({ success: true, result: { retryJobs, assignmentBatches } }, requestId);
   } catch (error) {
     const message = errorMessage(error, "Cron retry Drive thất bại.");
     await logOperationalEvent({ requestId, severity: "ERROR", area: "DRIVE", action: "CRON_RETRY", status: "FAILED", message, durationMs: Math.round(performance.now() - startedAt) });

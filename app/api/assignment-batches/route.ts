@@ -1,11 +1,16 @@
 import { z } from "zod";
 import { after } from "next/server";
+import { syncAssignmentDriveManifests } from "@/lib/assignment-drive-sync";
 import { requireApiProfile } from "@/lib/api-auth";
-import { ensureAssignmentDriveManifest, ensureCollectionRawDriveStructure, findDriveFileByPath, isGoogleDriveConfigured, trashDriveFile, uploadDeletedBatchBackupToDrive } from "@/lib/google-drive";
+import { ensureCollectionRawDriveStructure, findDriveFileByPath, isGoogleDriveConfigured, trashDriveFile, uploadDeletedBatchBackupToDrive } from "@/lib/google-drive";
+import { logOperationalEvent } from "@/lib/operations";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { OFFICIAL_SOURCE_ID_PATTERN, officialSourceById, sourceCategoryAllowed, sourceMatchesGuide } from "@/lib/viclickstance-schema";
 
 type Stage = "COLLECTION" | "PROCESSING" | "ANNOTATION";
+
+export const runtime = "nodejs";
+export const maxDuration = 300;
 
 type MemberChoice = {
   code: string;
@@ -161,12 +166,14 @@ function stageFolder(projectBatchCode: string, stage: Stage, memberCode: string)
 
 function stageManifest(projectBatchCode: string, stage: Stage, memberCode: string) {
   const root = stageFolder(projectBatchCode, stage, memberCode);
+  const driveSync = { status: "PENDING", queuedAt: new Date().toISOString() };
   if (stage === "COLLECTION") {
     return {
       folder: root,
       guideBasis: "01 - Data Collection Guideline",
       expectedOutputs: ["assignment_scope.csv"],
-      files: [`${root}/assignment_scope.csv`]
+      files: [`${root}/assignment_scope.csv`],
+      driveSync
     };
   }
   if (stage === "PROCESSING") {
@@ -190,14 +197,16 @@ function stageManifest(projectBatchCode: string, stage: Stage, memberCode: strin
         `${root}/07_Annotation_Ready/main_batches/`,
         `${root}/07_Annotation_Ready/hidden_metadata/annotation_hidden_metadata.csv`,
         `${root}/08_Processing_Logs/processing_issue_log.csv`
-      ]
+      ],
+      driveSync
     };
   }
   return {
     folder: root,
     guideBasis: "03 - Annotation Guideline",
     expectedOutputs: ["annotation_assignments.csv", "annotation_drafts.csv", "annotation_submissions.csv", "annotation_decision_log.csv"],
-    files: [`${root}/annotation_assignments.csv`, `${root}/annotation_drafts.csv`, `${root}/annotation_submissions.csv`, `${root}/annotation_decision_log.csv`]
+    files: [`${root}/annotation_assignments.csv`, `${root}/annotation_drafts.csv`, `${root}/annotation_submissions.csv`, `${root}/annotation_decision_log.csv`],
+    driveSync
   };
 }
 
@@ -569,7 +578,6 @@ export async function POST(request: Request) {
   const responseAssignments = assignmentInsert.data ?? [];
   let driveMessage = "";
   if (isGoogleDriveConfigured() && responseAssignments.length) {
-    const assignmentsForDrive = [...responseAssignments];
     const collectionRowsForDrive = [...collectionRows];
     after(async () => {
       try {
@@ -588,22 +596,23 @@ export async function POST(request: Request) {
           await Promise.all(structureChunk.map((structure) => ensureCollectionRawDriveStructure(structure)));
         }
 
-        for (const assignmentChunk of chunkValues(assignmentsForDrive, 3)) {
-          for (const assignment of assignmentChunk) {
-            const drive = await ensureAssignmentDriveManifest(assignment as any);
-            const fileManifest = { ...(assignment.file_manifest ?? {}), drive };
-            const { error } = await supabaseAdmin!
-              .from("batch_stage_assignments")
-              .update({ file_manifest: fileManifest })
-              .eq("id", assignment.id);
-            if (error) throw new Error(error.message);
-          }
-        }
+        const result = await syncAssignmentDriveManifests({ batchId: projectBatch.id, missingOnly: true, concurrency: 3 });
+        await logOperationalEvent({
+          requestId: `assignment-drive:${projectBatch.id}:${Date.now()}`,
+          severity: result.failed ? "WARNING" : "INFO",
+          area: "DRIVE",
+          action: "ASSIGNMENT_BATCH_BACKGROUND_SYNC",
+          status: result.failed ? "PARTIAL" : "SUCCESS",
+          message: `Đồng bộ nền batch ${projectBatchCode}: ${result.summary.ready}/${result.summary.total} thư mục sẵn sàng.`,
+          profile: auth.profile,
+          batchId: projectBatch.id,
+          details: { attempted: result.attempted, succeeded: result.succeeded, failed: result.failed }
+        });
       } catch (error) {
         console.error("Assignment batch Drive sync failed", { projectBatchCode, error });
       }
     });
-    driveMessage = " Batch đã lưu; Drive đang đồng bộ trong nền.";
+    driveMessage = " Batch đã lưu; Drive đang khởi tạo trong nền và sẽ tự tiếp tục nếu bị gián đoạn.";
   }
 
   return Response.json({
