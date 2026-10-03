@@ -20,6 +20,7 @@ type HealthPayload = {
   retryJobs: Array<{ id: string; job_type: string; entity_id: string; status: string; attempts: number; max_attempts: number; next_attempt_at: string; last_error: string | null; updated_at: string }>;
   dailySnapshots: Array<{ snapshot_date: string; metrics: Record<string, unknown>; generated_at: string }>;
   driveSync: { verification: string; note: string; raw: { total: number; recordedSuccess: number; failed: number; pending: number }; processing: { readyOrCompleted: number; missingOutputPath: number }; annotation: { total: number; missingExportPath: number } };
+  qcReportSync: { revision: number; synced_revision: number; pending_count: number; status: "PENDING" | "RUNNING" | "SUCCESS" | "FAILED"; due_at: string | null; attempts: number; last_error: string | null; last_synced_at: string | null };
 };
 type DriveAuditResult = { layer: string; entityId: string; path: string; exists: boolean; error?: string; fileName?: string };
 
@@ -52,6 +53,7 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
   const [loading, setLoading] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [auditingDrive, setAuditingDrive] = useState(false);
+  const [syncingQcReports, setSyncingQcReports] = useState(false);
   const [driveAudit, setDriveAudit] = useState<{ checked: number; exists: number; missing: number; results: DriveAuditResult[] } | null>(null);
   const [message, setMessage] = useState("");
 
@@ -105,6 +107,23 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
     }
   }
 
+  async function runQcReportSync() {
+    if (!accessToken) return;
+    setSyncingQcReports(true);
+    try {
+      const response = await fetch("/api/system/qc-report-sync", { method: "POST", headers: { Authorization: `Bearer ${accessToken}` } });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không đồng bộ được báo cáo QC.");
+      await loadHealth();
+      setMessage(payload.result?.attempted ? "Đã cập nhật báo cáo QC trên Drive." : payload.result?.message || "Lượt đồng bộ QC khác đang chạy.");
+    } catch (error) {
+      await loadHealth();
+      setMessage(error instanceof Error ? error.message : "Không đồng bộ được báo cáo QC.");
+    } finally {
+      setSyncingQcReports(false);
+    }
+  }
+
   function exportCsv() {
     if (!health) return;
     const snapshotRows = health.dailySnapshots.map((snapshot) => {
@@ -151,6 +170,17 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
       {message ? <p aria-live="polite" className="rounded-2xl bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-600 ring-1 ring-slate-100">{message}</p> : null}
 
       {driveAudit ? <Card><CardHeader><CardTitle>Kết quả audit Drive</CardTitle><Badge className={driveAudit.missing ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}>{driveAudit.missing ? `${driveAudit.missing} thiếu/lỗi` : "Không thiếu trong phạm vi kiểm tra"}</Badge></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-3"><div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs font-bold uppercase text-slate-500">Đã kiểm tra</p><p className="mt-1 text-xl font-black text-slate-950">{driveAudit.checked}</p></div><div className="rounded-2xl bg-emerald-50 p-4"><p className="text-xs font-bold uppercase text-emerald-700">Tồn tại</p><p className="mt-1 text-xl font-black text-emerald-800">{driveAudit.exists}</p></div><div className="rounded-2xl bg-rose-50 p-4"><p className="text-xs font-bold uppercase text-rose-700">Thiếu/lỗi</p><p className="mt-1 text-xl font-black text-rose-800">{driveAudit.missing}</p></div></div>{driveAudit.missing ? <div className="mt-4 grid max-h-80 gap-2 overflow-auto">{driveAudit.results.filter((item) => !item.exists).map((item) => <div key={`${item.layer}:${item.entityId}:${item.path}`} className="rounded-xl bg-rose-50/70 p-3 text-sm"><b className="text-rose-900">{item.layer} · {item.entityId}</b><p className="mt-1 break-all font-mono text-xs text-rose-800">{item.path}</p>{item.error ? <p className="mt-1 text-xs font-semibold text-rose-700">{item.error}</p> : null}</div>)}</div> : null}</CardContent></Card> : null}
+
+      <Card>
+        <CardHeader><CardTitle>Báo cáo QC trên Drive</CardTitle><Badge className={statusClass(health?.qcReportSync.status ?? "PENDING")}>{health?.qcReportSync.status === "SUCCESS" ? "Đã ghi qua API Drive" : health?.qcReportSync.status === "RUNNING" ? "Đang đồng bộ" : health?.qcReportSync.status === "FAILED" ? "Lỗi đồng bộ" : "Chờ đồng bộ"}</Badge></CardHeader>
+        <CardContent className="space-y-3 text-sm font-medium text-slate-600">
+          <p>{health?.qcReportSync.pending_count ?? 0} thay đổi QC chưa xuất báo cáo · lần ghi thành công gần nhất: {formatDate(health?.qcReportSync.last_synced_at)}</p>
+          <p>Đến hạn tự đồng bộ: {formatDate(health?.qcReportSync.due_at)} · lần thử {health?.qcReportSync.attempts ?? 0}/6</p>
+          {health?.qcReportSync.last_error ? <p className="text-rose-700">{health.qcReportSync.last_error}</p> : null}
+          <p className="text-xs">Trạng thái này xác nhận API Drive đã ghi báo cáo, không thay thế Audit Drive để kiểm tra file vật lý.</p>
+          <Button onClick={runQcReportSync} disabled={syncingQcReports || !accessToken} className="bg-sky-600 text-white hover:bg-sky-500"><RefreshCw className={cn("mr-2 h-4 w-4", syncingQcReports && "animate-spin")} />{syncingQcReports ? "Đang đồng bộ" : "Đồng bộ báo cáo QC ngay"}</Button>
+        </CardContent>
+      </Card>
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         {(health?.services ?? []).map((service) => { const Icon = service.id === "supabase" ? Database : service.id === "drive" ? HardDrive : service.id === "role3" ? Activity : Server; return <Card key={service.id}><CardContent className="p-5"><div className="flex items-start justify-between gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-slate-100 text-slate-700"><Icon className="h-5 w-5" /></div><Badge className={statusClass(service.status)}>{statusLabel(service.status)}</Badge></div><h3 className="mt-4 font-extrabold text-slate-950">{service.label}</h3><p className="mt-1 text-sm font-medium leading-5 text-slate-600">{service.detail}</p></CardContent></Card>; })}

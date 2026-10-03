@@ -123,6 +123,7 @@ export async function loadSystemHealth() {
     processingReadyMissingPathResult,
     annotationBatchTotalResult,
     annotationBatchMissingPathResult,
+    qcReportResult,
     dashboardResult
   ] = await Promise.all([
     supabaseAdmin.from("system_events").select("id,request_id,severity,area,action,status,message,member_code,batch_id,raw_id,sample_id,duration_ms,details,created_at").gte("created_at", since7d).in("severity", ["WARNING", "ERROR"]).order("created_at", { ascending: false }).limit(120),
@@ -143,10 +144,11 @@ export async function loadSystemHealth() {
     supabaseAdmin.from("processing_runs").select("id", { count: "exact", head: true }).in("status", ["READY_FOR_ANNOTATION", "COMPLETED"]).is("output_drive_path", null),
     supabaseAdmin.from("annotation_batches").select("annotation_batch_id", { count: "exact", head: true }),
     supabaseAdmin.from("annotation_batches").select("annotation_batch_id", { count: "exact", head: true }).is("drive_export_path", null),
+    supabaseAdmin.from("qc_report_sync_state").select("revision,synced_revision,pending_count,status,due_at,attempts,last_error,last_synced_at").eq("id", true).single(),
     supabaseAdmin.rpc("viclick_dashboard_summary", { p_scope: "overall" })
   ]);
 
-  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, rawTotalResult, rawSuccessResult, processingReadyTotalResult, processingReadyMissingPathResult, annotationBatchTotalResult, annotationBatchMissingPathResult, dashboardResult].find((result) => result.error)?.error;
+  const firstError = [eventResult, retryResult, snapshotResult, failedDriveResult, pendingDriveResult, validSamplesResult, annotationSubmissionResult, successfulEventResult, pendingRetryCountResult, terminalRetryCountResult, rawTotalResult, rawSuccessResult, processingReadyTotalResult, processingReadyMissingPathResult, annotationBatchTotalResult, annotationBatchMissingPathResult, qcReportResult, dashboardResult].find((result) => result.error)?.error;
   if (firstError) throw firstError;
 
   const events = (eventResult.data ?? []) as OperationalEvent[];
@@ -198,10 +200,11 @@ export async function loadSystemHealth() {
   const annotationSubmissions = Number(counts.annotation_submissions ?? annotationSubmissionResult.count ?? 0);
   const role3RemainingSlots = Math.max(0, annotationTarget - annotationSubmissions);
   const driveConfigured = isGoogleDriveConfigured();
+  const qcReport = qcReportResult.data;
 
   return {
     generatedAt: new Date().toISOString(),
-    overallStatus: activeEvents.some((event) => event.severity === "ERROR") || terminalRetries > 0 ? "NEEDS_ATTENTION" : activeEvents.length > 0 || pendingRetries > 0 || (failedDriveResult.count ?? 0) > 0 ? "WARNING" : "HEALTHY",
+    overallStatus: activeEvents.some((event) => event.severity === "ERROR") || terminalRetries > 0 || qcReport?.status === "FAILED" ? "NEEDS_ATTENTION" : activeEvents.length > 0 || pendingRetries > 0 || (failedDriveResult.count ?? 0) > 0 || qcReport?.status === "PENDING" || qcReport?.status === "RUNNING" ? "WARNING" : "HEALTHY",
     services: [
       { id: "supabase", label: "Supabase", status: supabaseLatencyMs <= 1200 ? "HEALTHY" : "WARNING", detail: `${supabaseProbe.count ?? 0} tài khoản · phản hồi ${supabaseLatencyMs} ms`, latencyMs: supabaseLatencyMs },
       { id: "drive", label: "Google Drive", status: !driveConfigured ? "ERROR" : (failedDriveResult.count ?? 0) > 0 || pendingRetries > 0 ? "WARNING" : "HEALTHY", detail: driveConfigured ? `${failedDriveResult.count ?? 0} raw lỗi · ${pendingRetries} việc đang chờ retry` : "Chưa có cấu hình Drive hợp lệ." },
@@ -227,6 +230,7 @@ export async function loadSystemHealth() {
       processing: { readyOrCompleted: processingReadyTotalResult.count ?? 0, missingOutputPath: processingReadyMissingPathResult.count ?? 0 },
       annotation: { total: annotationBatchTotalResult.count ?? 0, missingExportPath: annotationBatchMissingPathResult.count ?? 0 }
     },
+    qcReportSync: qcReport,
     environment: {
       vercelEnvironment: process.env.VERCEL_ENV ?? "local",
       region: process.env.VERCEL_REGION ?? null,

@@ -72,7 +72,10 @@ const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 let cachedKey: ServiceAccountKey | null = null;
 let cachedToken: DriveToken | null = null;
 let cachedTokenKey: "oauth" | "service-account" | null = null;
+let oauthUnavailableUntil = 0;
 const pendingFolderCreates = new Map<string, Promise<DriveFile>>();
+
+class InvalidOAuthGrantError extends Error {}
 
 function invalidateCachedToken(accessToken: string) {
   if (cachedToken?.accessToken === accessToken) { cachedToken = null; cachedTokenKey = null; }
@@ -110,6 +113,10 @@ function hasOAuthConfig() {
   );
 }
 
+function hasServiceAccountConfig() {
+  return Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS);
+}
+
 async function getOAuthAccessToken() {
   const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
@@ -128,6 +135,7 @@ async function getOAuthAccessToken() {
   });
   const payload = await response.json() as { access_token?: string; expires_in?: number; error_description?: string; error?: string };
   if (!response.ok || !payload.access_token) {
+    if (payload.error === "invalid_grant") throw new InvalidOAuthGrantError(payload.error_description ?? payload.error);
     throw new Error(payload.error_description ?? payload.error ?? "Cannot authenticate Google Drive OAuth.");
   }
 
@@ -178,9 +186,17 @@ async function getServiceAccountAccessToken() {
 }
 
 async function getAccessToken() {
-  const tokenKey = hasOAuthConfig() ? "oauth" : "service-account";
+  const tokenKey = hasOAuthConfig() && Date.now() >= oauthUnavailableUntil ? "oauth" : "service-account";
   if (cachedTokenKey === tokenKey && cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.accessToken;
-  return tokenKey === "oauth" ? getOAuthAccessToken() : getServiceAccountAccessToken();
+  if (tokenKey === "service-account") return getServiceAccountAccessToken();
+  try {
+    return await getOAuthAccessToken();
+  } catch (error) {
+    if (!(error instanceof InvalidOAuthGrantError) || !hasServiceAccountConfig()) throw error;
+    oauthUnavailableUntil = Date.now() + 60 * 60_000;
+    console.warn("Google Drive OAuth grant is invalid; using the configured service account.");
+    return getServiceAccountAccessToken();
+  }
 }
 
 export async function getGoogleAccessToken() {
@@ -727,13 +743,12 @@ export async function syncCollectionRawToDrive(input: CollectionRawDriveSyncInpu
 }
 
 export function isGoogleDriveConfigured() {
-  const hasServiceAccount = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
   const hasOAuth = Boolean(
     process.env.GOOGLE_OAUTH_CLIENT_ID &&
     process.env.GOOGLE_OAUTH_CLIENT_SECRET &&
     process.env.GOOGLE_OAUTH_REFRESH_TOKEN
   );
-  return Boolean((hasOAuth || hasServiceAccount) && process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID);
+  return Boolean((hasOAuth || hasServiceAccountConfig()) && process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID);
 }
 
 

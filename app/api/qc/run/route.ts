@@ -1,7 +1,5 @@
-import { after } from "next/server";
 import { requireApiProfile } from "@/lib/api-auth";
 import { loadQcWorkspaceData } from "@/lib/qc-data";
-import { syncQualityControlReports } from "@/lib/qc-drive-sync";
 import { isManualQcOverridableIssue } from "@/lib/qc-workflow";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -61,8 +59,7 @@ export async function POST(request: Request) {
         pass += 1;
       }
     }
-    after(async () => { try { await syncQualityControlReports(); } catch (error) { console.error("QC Drive sync failed:", error); } });
-    return Response.json({ success: true, pass, review, skipped, opened, message: "Đã chạy QC theo Guide 03 §24–25; báo cáo Drive được đồng bộ nền." });
+    return Response.json({ success: true, pass, review, skipped, opened, message: "Đã chạy QC theo Guide 03 §24–25; báo cáo Drive chờ đồng bộ theo lô." });
   } catch (error) {
     return Response.json({ success: false, message: error instanceof Error ? error.message : "Không chạy được QC." }, { status: 500 });
   }

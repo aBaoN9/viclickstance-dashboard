@@ -1,8 +1,6 @@
-import { after } from "next/server";
 import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { evidenceAppearsInHeadline, QC_STRATEGY_KEYS } from "@/lib/qc-workflow";
-import { syncQualityControlReports } from "@/lib/qc-drive-sync";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 const binary = z.union([z.literal(0), z.literal(1)]);
@@ -82,8 +80,7 @@ export async function POST(request: Request) {
     const { error: qcError } = await supabaseAdmin!.from("qc_reviews").insert({ sample_id: conflict.sample_id, reviewer_id: auth.profile.id, qc_status: "PASS", issue_type: "ADJUDICATED", issue_note: parsed.data.decisionNote, reviewed_at: new Date().toISOString() });
     if (qcError) throw new Error(qcError.message);
     await supabaseAdmin!.from("annotation_assignments").update({ status: "REVIEWED" }).eq("sample_id", conflict.sample_id).eq("status", "SUBMITTED");
-    after(async () => { try { await syncQualityControlReports(); } catch (error) { console.error("QC Drive sync failed:", error); } });
-    return Response.json({ success: true, sampleId: conflict.sample_id, decisionId: id, message: "Đã lưu phán quyết và decision log; submission gốc không bị thay đổi." });
+    return Response.json({ success: true, sampleId: conflict.sample_id, decisionId: id, message: "Đã lưu phán quyết và decision log; báo cáo Drive chờ đồng bộ theo lô. Submission gốc không bị thay đổi." });
   } catch (error) {
     return Response.json({ success: false, message: error instanceof Error ? error.message : "Không lưu được phân xử." }, { status: 500 });
   }
