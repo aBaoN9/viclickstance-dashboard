@@ -36,7 +36,7 @@ export async function GET(request: Request) {
     const audits = await auditDrivePaths(targets.map((target) => target.path));
     const auditByPath = new Map(audits.map((audit) => [audit.path, audit]));
     const results = targets.map((target) => ({ ...target, ...(auditByPath.get(target.path) ?? { exists: false, error: "Không nhận được kết quả audit." }) }));
-    return Response.json({ success: true, scope: "targeted", generatedAt: new Date().toISOString(), summary: { checked: results.length, exists: results.filter((item) => item.exists).length, missing: results.filter((item) => !item.exists).length }, results });
+    return Response.json({ success: true, scope: "targeted", generatedAt: new Date().toISOString(), summary: { checked: results.length, exists: results.filter((item) => item.exists).length, missing: results.filter((item) => !item.exists && !item.error).length, unknown: results.filter((item) => !item.exists && Boolean(item.error)).length }, results });
   } catch (error) {
     return Response.json({ success: false, code: "DRIVE_AUDIT_FAILED", message: error instanceof Error ? error.message : "Không audit được Drive." }, { status: 500 });
   }

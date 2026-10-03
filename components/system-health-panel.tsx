@@ -54,7 +54,7 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
   const [retrying, setRetrying] = useState(false);
   const [auditingDrive, setAuditingDrive] = useState(false);
   const [syncingQcReports, setSyncingQcReports] = useState(false);
-  const [driveAudit, setDriveAudit] = useState<{ checked: number; exists: number; missing: number; results: DriveAuditResult[] } | null>(null);
+  const [driveAudit, setDriveAudit] = useState<{ checked: number; exists: number; missing: number; unknown: number; results: DriveAuditResult[] } | null>(null);
   const [message, setMessage] = useState("");
 
   async function loadHealth() {
@@ -82,7 +82,8 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
       const response = await fetch("/api/system/retry-jobs", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ limit: 10 }) });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không chạy được hàng chờ retry.");
-      setMessage(`Đã xử lý ${payload.result?.claimed ?? 0} việc: ${payload.result?.succeeded ?? 0} thành công, ${payload.result?.failed ?? 0} còn lỗi.`);
+      const result = payload.result;
+      setMessage(result?.retryJobs?.blocked ? payload.message : `Đã xử lý ${(result?.retryJobs?.claimed ?? 0) + (result?.assignmentBatches?.attempted ?? 0)} việc: ${(result?.retryJobs?.succeeded ?? 0) + (result?.assignmentBatches?.succeeded ?? 0)} thành công, ${(result?.retryJobs?.failed ?? 0) + (result?.assignmentBatches?.failed ?? 0)} còn lỗi; phục hồi ${result?.retryJobs?.recovery?.recovered ?? 0} job cũ.`);
       await loadHealth();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không chạy được hàng chờ retry.");
@@ -98,7 +99,7 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
       const response = await fetch("/api/system/drive-audit", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload?.success) throw new Error(payload?.message || "Không audit được Drive.");
-      setDriveAudit({ ...payload.summary, results: payload.results ?? [] });
+      setDriveAudit({ ...payload.summary, unknown: payload.summary?.unknown ?? 0, results: payload.results ?? [] });
       setMessage(`Đã audit ${payload.summary?.checked ?? 0} đường dẫn Drive.`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không audit được Drive.");
@@ -169,7 +170,7 @@ export function SystemHealthPanel({ accessToken }: { accessToken?: string }) {
 
       {message ? <p aria-live="polite" className="rounded-2xl bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-600 ring-1 ring-slate-100">{message}</p> : null}
 
-      {driveAudit ? <Card><CardHeader><CardTitle>Kết quả audit Drive</CardTitle><Badge className={driveAudit.missing ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}>{driveAudit.missing ? `${driveAudit.missing} thiếu/lỗi` : "Không thiếu trong phạm vi kiểm tra"}</Badge></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-3"><div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs font-bold uppercase text-slate-500">Đã kiểm tra</p><p className="mt-1 text-xl font-black text-slate-950">{driveAudit.checked}</p></div><div className="rounded-2xl bg-emerald-50 p-4"><p className="text-xs font-bold uppercase text-emerald-700">Tồn tại</p><p className="mt-1 text-xl font-black text-emerald-800">{driveAudit.exists}</p></div><div className="rounded-2xl bg-rose-50 p-4"><p className="text-xs font-bold uppercase text-rose-700">Thiếu/lỗi</p><p className="mt-1 text-xl font-black text-rose-800">{driveAudit.missing}</p></div></div>{driveAudit.missing ? <div className="mt-4 grid max-h-80 gap-2 overflow-auto">{driveAudit.results.filter((item) => !item.exists).map((item) => <div key={`${item.layer}:${item.entityId}:${item.path}`} className="rounded-xl bg-rose-50/70 p-3 text-sm"><b className="text-rose-900">{item.layer} · {item.entityId}</b><p className="mt-1 break-all font-mono text-xs text-rose-800">{item.path}</p>{item.error ? <p className="mt-1 text-xs font-semibold text-rose-700">{item.error}</p> : null}</div>)}</div> : null}</CardContent></Card> : null}
+      {driveAudit ? <Card><CardHeader><CardTitle>Kết quả audit Drive</CardTitle><Badge className={driveAudit.missing || driveAudit.unknown ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}>{driveAudit.missing || driveAudit.unknown ? `${driveAudit.missing} thiếu · ${driveAudit.unknown} chưa xác minh` : "Không thiếu trong phạm vi kiểm tra"}</Badge></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-4"><div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs font-bold uppercase text-slate-500">Đã kiểm tra</p><p className="mt-1 text-xl font-black text-slate-950">{driveAudit.checked}</p></div><div className="rounded-2xl bg-emerald-50 p-4"><p className="text-xs font-bold uppercase text-emerald-700">Tồn tại</p><p className="mt-1 text-xl font-black text-emerald-800">{driveAudit.exists}</p></div><div className="rounded-2xl bg-rose-50 p-4"><p className="text-xs font-bold uppercase text-rose-700">Thiếu thật</p><p className="mt-1 text-xl font-black text-rose-800">{driveAudit.missing}</p></div><div className="rounded-2xl bg-amber-50 p-4"><p className="text-xs font-bold uppercase text-amber-700">Chưa xác minh</p><p className="mt-1 text-xl font-black text-amber-800">{driveAudit.unknown}</p></div></div>{driveAudit.missing || driveAudit.unknown ? <div className="mt-4 grid max-h-80 gap-2 overflow-auto">{driveAudit.results.filter((item) => !item.exists).map((item) => <div key={`${item.layer}:${item.entityId}:${item.path}`} className="rounded-xl bg-rose-50/70 p-3 text-sm"><b className="text-rose-900">{item.layer} · {item.entityId}</b><p className="mt-1 break-all font-mono text-xs text-rose-800">{item.path}</p>{item.error ? <p className="mt-1 text-xs font-semibold text-rose-700">{item.error}</p> : null}</div>)}</div> : null}</CardContent></Card> : null}
 
       <Card>
         <CardHeader><CardTitle>Báo cáo QC trên Drive</CardTitle><Badge className={statusClass(health?.qcReportSync.status ?? "PENDING")}>{health?.qcReportSync.status === "SUCCESS" ? "Đã ghi qua API Drive" : health?.qcReportSync.status === "RUNNING" ? "Đang đồng bộ" : health?.qcReportSync.status === "FAILED" ? "Lỗi đồng bộ" : "Chờ đồng bộ"}</Badge></CardHeader>

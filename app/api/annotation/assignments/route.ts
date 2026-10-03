@@ -1,10 +1,8 @@
 ﻿import { z } from "zod";
 import { unstable_cache } from "next/cache";
-import { after } from "next/server";
 import { requireApiProfile } from "@/lib/api-auth";
 import { elapsedMs, enqueueRetryJob, errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
 import { annotationMembers } from "@/lib/project-personnel";
-import { processRetryJobs } from "@/lib/retry-jobs";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const maxDuration = 60;
@@ -412,13 +410,6 @@ async function scheduleAnnotationDriveSync(assignmentId: string, parentRequestId
     await logOperationalEvent({ requestId: `${parentRequestId}:queue`, severity: "ERROR", area: "DRIVE", action: "ANNOTATION_SYNC_QUEUE", status: "FAILED", message: "Không tạo được hàng chờ đồng bộ Drive cho assignment.", details: { assignmentId } });
     return;
   }
-  after(async () => {
-    try {
-      await processRetryJobs(3);
-    } catch (error) {
-      await logOperationalEvent({ requestId: `${parentRequestId}:drive`, severity: "WARNING", area: "DRIVE", action: "ANNOTATION_SYNC_DISPATCH", status: "RETRY_QUEUED", message: errorMessage(error, "Chưa chạy được worker đồng bộ Drive."), details: { assignmentId } });
-    }
-  });
 }
 
 export async function GET(request: Request) {

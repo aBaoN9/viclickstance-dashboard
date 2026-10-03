@@ -13,10 +13,9 @@ export async function GET(request: Request) {
   }
   const startedAt = performance.now();
   try {
-    const [retryJobs, assignmentBatches] = await Promise.all([
-      processRetryJobs(8),
-      resumePendingAssignmentDriveSyncs(6)
-    ]);
+    const deadline = Date.now() + 270_000;
+    const retryJobs = await processRetryJobs(8, deadline);
+    const assignmentBatches = retryJobs.blocked ? { attempted: 0, succeeded: 0, failed: 0, batches: [] } : await resumePendingAssignmentDriveSyncs(6, deadline, true);
     const failed = retryJobs.failed + assignmentBatches.failed;
     if (assignmentBatches.attempted > 0) {
       await logOperationalEvent({

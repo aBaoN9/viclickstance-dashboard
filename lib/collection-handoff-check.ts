@@ -24,7 +24,7 @@ export type CollectionHandoffCheck = {
   canHandoff: boolean;
   issues: CollectionHandoffIssue[];
   rawIds: string[];
-  driveAudit?: { checked: boolean; total: number; missing: number; paths: Array<{ path: string; exists: boolean; error?: string }> };
+  driveAudit?: { checked: boolean; total: number; missing: number; unknown?: number; paths: Array<{ path: string; exists: boolean; error?: string }> };
 };
 
 const requiredRawFields = [
@@ -264,7 +264,9 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
         else if (localPath) addDrivePath(localPath, { rawId, kind: "image_manifest" });
       });
       const auditItems = await auditDrivePaths(Array.from(drivePaths));
-      const missingItems = auditItems.filter((item) => !item.exists);
+      const missingItems = auditItems.filter((item) => !item.exists && !item.error);
+      const unknownItems = auditItems.filter((item) => !item.exists && Boolean(item.error));
+      if (unknownItems.length) issues.push({ severity: "BLOCKER", code: "DRIVE_AUDIT_UNAVAILABLE", message: "Chưa xác minh được " + unknownItems.length + " đường dẫn do lỗi kết nối/quyền Drive; chưa thể kết luận file bị thiếu. " + (unknownItems[0].error ?? "") });
       missingItems.slice(0, 12).forEach((item) => {
         const meta = drivePathMeta.get(item.path);
         issues.push({ severity: "BLOCKER", code: "DRIVE_FILE_MISSING", rawId: meta?.rawId, path: item.path, message: item.error ? `${item.path}: ${item.error}` : `Không tìm thấy trên Drive: ${item.path}` });
@@ -274,6 +276,7 @@ export async function runCollectionHandoffCheck(batchId: string, options: { driv
         checked: true,
         total: auditItems.length,
         missing: missingItems.length,
+        unknown: unknownItems.length,
         paths: auditItems.map((item) => ({ path: item.path, exists: item.exists, error: item.error }))
       };
     }

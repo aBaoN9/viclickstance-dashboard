@@ -203,6 +203,12 @@ export async function getGoogleAccessToken() {
   return getAccessToken();
 }
 
+export async function checkGoogleDriveConnection() {
+  const rootFolderId = process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID;
+  if (!rootFolderId) throw new Error("GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.");
+  await driveFetch<DriveFile>(`${DRIVE_API_BASE}/files/${encodeURIComponent(rootFolderId)}?fields=id&supportsAllDrives=true`);
+}
+
 async function driveFetch<T>(url: string, init: RequestInit = {}, retry = true): Promise<T> {
   const accessToken = await getAccessToken();
   const response = await fetch(url, { ...init, headers: { Authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) } });

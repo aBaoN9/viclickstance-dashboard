@@ -136,7 +136,7 @@ export async function loadAssignmentDriveSummary(batchId: string) {
   };
 }
 
-export async function syncAssignmentDriveManifests(input: { batchId: string; missingOnly?: boolean; concurrency?: number; limit?: number }) {
+export async function syncAssignmentDriveManifests(input: { batchId: string; missingOnly?: boolean; concurrency?: number; limit?: number; deadline?: number }) {
   const summaryBefore = await loadAssignmentDriveSummary(input.batchId);
   const candidates = summaryBefore.assignments
     .filter((assignment) => input.missingOnly === false || !assignmentDriveReady(assignment.file_manifest))
@@ -145,13 +145,14 @@ export async function syncAssignmentDriveManifests(input: { batchId: string; mis
   const concurrency = Math.max(1, Math.min(input.concurrency ?? 3, 4));
 
   for (const chunk of chunkValues(candidates, concurrency)) {
+    if (input.deadline !== undefined && Date.now() + 120_000 >= input.deadline) break;
     outcomes.push(...await Promise.all(chunk.map((assignment) => syncOneAssignment(assignment))));
   }
 
   const summaryAfter = await loadAssignmentDriveSummary(input.batchId);
   return {
     batchId: input.batchId,
-    attempted: candidates.length,
+    attempted: outcomes.length,
     succeeded: outcomes.filter((outcome) => outcome.success).length,
     failed: outcomes.filter((outcome) => !outcome.success).length,
     outcomes,
@@ -164,7 +165,7 @@ export async function syncAssignmentDriveManifests(input: { batchId: string; mis
   };
 }
 
-export async function resumePendingAssignmentDriveSyncs(assignmentLimit = 6) {
+export async function resumePendingAssignmentDriveSyncs(assignmentLimit = 6, deadline?: number, connectionChecked = false) {
   if (!supabaseAdmin) throw new Error("Thiếu cấu hình Supabase trên server.");
   const { data, error } = await supabaseAdmin
     .from("batch_stage_assignments")
@@ -177,7 +178,7 @@ export async function resumePendingAssignmentDriveSyncs(assignmentLimit = 6) {
     .filter((assignment) => {
       if (assignmentDriveReady(assignment.file_manifest)) return false;
       const metadata = assignmentDriveSyncMetadata(assignment.file_manifest);
-      if (metadata.requiresAuth === true) return false;
+      if (metadata.requiresAuth === true && !connectionChecked) return false;
       const nextAttemptAt = typeof metadata.nextAttemptAt === "string" ? Date.parse(metadata.nextAttemptAt) : Number.NaN;
       return ["PENDING", "SYNCING", "FAILED"].includes(assignmentDriveSyncStatus(assignment.file_manifest))
         && (!Number.isFinite(nextAttemptAt) || nextAttemptAt <= Date.now());
@@ -189,8 +190,9 @@ export async function resumePendingAssignmentDriveSyncs(assignmentLimit = 6) {
   let remaining = pending.length;
 
   for (const batchId of batchIds) {
+    if (deadline !== undefined && Date.now() + 120_000 >= deadline) break;
     const batchLimit = pending.filter((assignment) => assignment.project_batch_id === batchId).length;
-    const result = await syncAssignmentDriveManifests({ batchId, missingOnly: true, concurrency: 2, limit: Math.min(batchLimit, remaining) });
+    const result = await syncAssignmentDriveManifests({ batchId, missingOnly: true, concurrency: 2, limit: Math.min(batchLimit, remaining), deadline });
     results.push(result);
     remaining -= result.attempted;
     if (remaining <= 0) break;

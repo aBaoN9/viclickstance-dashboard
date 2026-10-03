@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { retryFailureState } from "@/lib/drive-retry-policy";
 
 export type OperationalSeverity = "INFO" | "WARNING" | "ERROR";
 export type RetryJobType = "COLLECTION_RAW_DRIVE" | "ANNOTATION_DRIVE";
@@ -107,11 +108,11 @@ export async function completeRetryJob(job: RetryJob) {
 export async function failRetryJob(job: RetryJob, error: unknown) {
   if (!supabaseAdmin) return false;
   const message = errorMessage(error, "Retry job failed.");
-  const terminal = job.attempts >= job.max_attempts;
-  const delayMinutes = Math.min(60, 2 ** Math.max(0, job.attempts - 1));
-  const nextAttemptAt = new Date(Date.now() + delayMinutes * 60_000).toISOString();
+  const failure = retryFailureState(job.attempts, job.max_attempts, error);
+  const nextAttemptAt = new Date(Date.now() + failure.delayMinutes * 60_000).toISOString();
   const { data, error: updateError } = await supabaseAdmin.from("system_retry_jobs").update({
-    status: terminal ? "FAILED" : "PENDING",
+    status: failure.status,
+    attempts: failure.attempts,
     next_attempt_at: nextAttemptAt,
     locked_at: null,
     last_error: message.slice(0, 1200),

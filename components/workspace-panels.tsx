@@ -348,7 +348,7 @@ type CollectionHandoffCheck = {
   canHandoff: boolean;
   issues: CollectionHandoffIssue[];
   rawIds: string[];
-  driveAudit?: { checked: boolean; total: number; missing: number; paths: Array<{ path: string; exists: boolean; error?: string }> };
+  driveAudit?: { checked: boolean; total: number; missing: number; unknown?: number; paths: Array<{ path: string; exists: boolean; error?: string }> };
 };
 
 const COLLECTION_DRAFT_KEY = "viclickstance_collection_current_draft";
@@ -2387,7 +2387,7 @@ function CollectionPanel({ accessToken, profile, activeMember }: { accessToken?:
   const renderCollectionHandoffCheckCard = (batchId: string, check: CollectionHandoffCheck, compact = false) => (
     <div className={cn("grid gap-2 rounded-xl p-3 text-xs font-bold ring-1", check.canHandoff ? "bg-emerald-50 text-emerald-700 ring-emerald-100" : "bg-rose-50 text-rose-700 ring-rose-100")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span>{check.canHandoff ? "Đủ điều kiện bàn giao" : "Chưa đủ điều kiện"} {"·"} Drive {check.driveSuccessCount}/{check.rawCount} {"·"} log {check.crawlLogCount}/{check.rawCount}{check.driveAudit?.checked ? <> {"·"} Audit {(check.driveAudit?.missing ?? 0) === 0 ? "OK" : `${check.driveAudit?.missing ?? 0} thiếu`}</> : null}</span>
+        <span>{check.canHandoff ? "Đủ điều kiện bàn giao" : "Chưa đủ điều kiện"} {"·"} Drive {check.driveSuccessCount}/{check.rawCount} {"·"} log {check.crawlLogCount}/{check.rawCount}{check.driveAudit?.checked ? <> {"·"} Audit {(check.driveAudit?.unknown ?? 0) > 0 ? `${check.driveAudit?.missing ?? 0} thiếu · ${check.driveAudit?.unknown} chưa xác minh` : (check.driveAudit?.missing ?? 0) === 0 ? "OK" : `${check.driveAudit?.missing ?? 0} thiếu`}</> : null}</span>
         {check.issues.length ? <div className="flex flex-wrap gap-2"><Button type="button" onClick={() => copyCollectionIssueLog(batchId)} className="h-7 bg-white px-2 text-[0.68rem] text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Copy log</Button><Button type="button" onClick={() => downloadCollectionIssueLog(batchId)} className="h-7 bg-white px-2 text-[0.68rem] text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">Tải log</Button></div> : null}
       </div>
       {check.issues.length ? <div className="grid gap-2">
