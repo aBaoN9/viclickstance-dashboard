@@ -72,10 +72,16 @@ const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 let cachedKey: ServiceAccountKey | null = null;
 let cachedToken: DriveToken | null = null;
 let cachedTokenKey: "oauth" | "service-account" | null = null;
-let oauthUnavailableUntil = 0;
 const pendingFolderCreates = new Map<string, Promise<DriveFile>>();
 
-class InvalidOAuthGrantError extends Error {}
+export class DriveAuthRequiredError extends Error {
+  readonly code = "DRIVE_AUTH_REQUIRED";
+
+  constructor(message: string) {
+    super(`DRIVE_AUTH_REQUIRED: ${message}`);
+    this.name = "DriveAuthRequiredError";
+  }
+}
 
 function invalidateCachedToken(accessToken: string) {
   if (cachedToken?.accessToken === accessToken) { cachedToken = null; cachedTokenKey = null; }
@@ -105,10 +111,10 @@ function readServiceAccountKey() {
   return cachedKey;
 }
 
-function hasOAuthConfig() {
+function hasOAuthSettings() {
   return Boolean(
-    process.env.GOOGLE_OAUTH_CLIENT_ID &&
-    process.env.GOOGLE_OAUTH_CLIENT_SECRET &&
+    process.env.GOOGLE_OAUTH_CLIENT_ID ||
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET ||
     process.env.GOOGLE_OAUTH_REFRESH_TOKEN
   );
 }
@@ -121,7 +127,9 @@ async function getOAuthAccessToken() {
   const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
   const refreshToken = process.env.GOOGLE_OAUTH_REFRESH_TOKEN;
-  if (!clientId || !clientSecret || !refreshToken) throw new Error("Google Drive OAuth is not configured.");
+  if (!clientId || !clientSecret || !refreshToken) {
+    throw new DriveAuthRequiredError("Thiếu cấu hình OAuth của Google Drive. PM cần kiểm tra cấu hình và kết nối lại Google Drive.");
+  }
 
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -135,7 +143,12 @@ async function getOAuthAccessToken() {
   });
   const payload = await response.json() as { access_token?: string; expires_in?: number; error_description?: string; error?: string };
   if (!response.ok || !payload.access_token) {
-    if (payload.error === "invalid_grant") throw new InvalidOAuthGrantError(payload.error_description ?? payload.error);
+    if (payload.error === "invalid_grant") {
+      throw new DriveAuthRequiredError("Quyền Google Drive đã hết hạn hoặc bị thu hồi. PM cần kết nối lại Google Drive; hệ thống không chuyển sang service account.");
+    }
+    if (payload.error === "invalid_client" || payload.error === "unauthorized_client") {
+      throw new DriveAuthRequiredError("Cấu hình OAuth của Google Drive không hợp lệ. PM cần kiểm tra OAuth client trước khi kết nối lại.");
+    }
     throw new Error(payload.error_description ?? payload.error ?? "Cannot authenticate Google Drive OAuth.");
   }
 
@@ -177,6 +190,7 @@ async function getServiceAccountAccessToken() {
     throw new Error(payload.error_description ?? payload.error ?? "Cannot authenticate Google Drive service account.");
   }
 
+  await validateDriveRoot(payload.access_token, true);
   cachedToken = {
     accessToken: payload.access_token,
     expiresAt: Date.now() + (payload.expires_in ?? 3600) * 1000
@@ -186,27 +200,52 @@ async function getServiceAccountAccessToken() {
 }
 
 async function getAccessToken() {
-  const tokenKey = hasOAuthConfig() && Date.now() >= oauthUnavailableUntil ? "oauth" : "service-account";
+  const tokenKey = hasOAuthSettings() ? "oauth" : "service-account";
   if (cachedTokenKey === tokenKey && cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.accessToken;
   if (tokenKey === "service-account") return getServiceAccountAccessToken();
-  try {
-    return await getOAuthAccessToken();
-  } catch (error) {
-    if (!(error instanceof InvalidOAuthGrantError) || !hasServiceAccountConfig()) throw error;
-    oauthUnavailableUntil = Date.now() + 60 * 60_000;
-    console.warn("Google Drive OAuth grant is invalid; using the configured service account.");
-    return getServiceAccountAccessToken();
-  }
+  return getOAuthAccessToken();
 }
 
 export async function getGoogleAccessToken() {
   return getAccessToken();
 }
 
-export async function checkGoogleDriveConnection() {
+async function validateDriveRoot(accessToken: string, requireSharedDrive: boolean) {
   const rootFolderId = process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID;
   if (!rootFolderId) throw new Error("GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.");
-  await driveFetch<DriveFile>(`${DRIVE_API_BASE}/files/${encodeURIComponent(rootFolderId)}?fields=id&supportsAllDrives=true`);
+  const response = await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(rootFolderId)}?fields=id,mimeType,driveId,trashed,capabilities(canAddChildren)&supportsAllDrives=true`, {
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  const payload = await response.json() as {
+    mimeType?: string;
+    driveId?: string;
+    trashed?: boolean;
+    capabilities?: { canAddChildren?: boolean };
+    error?: { message?: string; errors?: Array<{ reason?: string }> };
+  };
+  if (!response.ok) {
+    if (response.status === 401) invalidateCachedToken(accessToken);
+    const rateLimited = payload.error?.errors?.some(error => ["rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded"].includes(error.reason ?? ""))
+      || /rate.?limit|quota exceeded/i.test(payload.error?.message ?? "");
+    if (response.status === 401 || response.status === 404 || (response.status === 403 && !rateLimited)) {
+      throw new DriveAuthRequiredError("Không truy cập được thư mục gốc Google Drive. PM cần kiểm tra quyền truy cập và kết nối lại Google Drive.");
+    }
+    throw new Error(payload.error?.message ?? `Google Drive root request failed with ${response.status}.`);
+  }
+  if (payload.mimeType !== FOLDER_MIME || payload.trashed) {
+    throw new DriveAuthRequiredError("Thư mục gốc Google Drive không hợp lệ hoặc đã nằm trong thùng rác. PM cần kiểm tra GOOGLE_DRIVE_ROOT_FOLDER_ID.");
+  }
+  if (requireSharedDrive && !payload.driveId) {
+    throw new DriveAuthRequiredError("Service account không có dung lượng để tạo file trong My Drive. PM cần dùng OAuth của tài khoản Google hoặc cấu hình thư mục thuộc Shared Drive.");
+  }
+  if (payload.capabilities?.canAddChildren !== true) {
+    throw new DriveAuthRequiredError("Tài khoản Google Drive không có quyền thêm file vào thư mục gốc. PM cần cấp quyền ghi cho đúng tài khoản.");
+  }
+}
+
+export async function checkGoogleDriveConnection() {
+  const accessToken = await getAccessToken();
+  await validateDriveRoot(accessToken, cachedTokenKey === "service-account");
 }
 
 async function driveFetch<T>(url: string, init: RequestInit = {}, retry = true): Promise<T> {
@@ -749,12 +788,7 @@ export async function syncCollectionRawToDrive(input: CollectionRawDriveSyncInpu
 }
 
 export function isGoogleDriveConfigured() {
-  const hasOAuth = Boolean(
-    process.env.GOOGLE_OAUTH_CLIENT_ID &&
-    process.env.GOOGLE_OAUTH_CLIENT_SECRET &&
-    process.env.GOOGLE_OAUTH_REFRESH_TOKEN
-  );
-  return Boolean((hasOAuth || hasServiceAccountConfig()) && process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID);
+  return Boolean((hasOAuthSettings() || hasServiceAccountConfig()) && process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID);
 }
 
 

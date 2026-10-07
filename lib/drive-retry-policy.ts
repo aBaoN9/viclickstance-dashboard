@@ -2,6 +2,8 @@ export type DriveFailureKind = "AUTH" | "CONTENTION" | "OTHER";
 
 export function driveFailureKind(error: unknown): DriveFailureKind {
   const message = error instanceof Error ? error.message : String(error ?? "");
+  if (error && typeof error === "object" && "code" in error && error.code === "DRIVE_AUTH_REQUIRED") return "AUTH";
+  if (/DRIVE_AUTH_REQUIRED|service accounts? do not have storage quota/i.test(message)) return "AUTH";
   if (/invalid_grant|token has been expired or revoked|invalid credentials|login required|insufficient authentication|insufficient permissions|not configured|google drive.*(?:401|403)|oauth.*(?:expired|revoked)/i.test(message)) return "AUTH";
   if (/Drive đang (?:đồng bộ manifest|tạo thư mục)/i.test(message)) return "CONTENTION";
   return "OTHER";

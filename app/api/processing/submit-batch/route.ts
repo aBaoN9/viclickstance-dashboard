@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
-import { isGoogleDriveConfigured, uploadProcessingBatchOutputsToDrive } from "@/lib/google-drive";
+import { checkGoogleDriveConnection, isGoogleDriveConfigured, uploadProcessingBatchOutputsToDrive } from "@/lib/google-drive";
+import { driveFailureKind } from "@/lib/drive-retry-policy";
 import { elapsedMs, errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -183,6 +184,7 @@ export async function POST(request: Request) {
 
     let driveResult: Awaited<ReturnType<typeof uploadProcessingBatchOutputsToDrive>>;
     try {
+      await checkGoogleDriveConnection();
       driveResult = await uploadProcessingBatchOutputsToDrive({
         runCode: run.run_code ?? run.id,
         processingVersion: run.processing_version ?? "v0.1",
@@ -197,6 +199,12 @@ export async function POST(request: Request) {
         summaryRows
       });
     } catch (driveError) {
+      if (driveFailureKind(driveError) === "AUTH") {
+        const detail = errorMessage(driveError, "Cần kiểm tra quyền kết nối Google Drive.").replace(/^DRIVE_AUTH_REQUIRED:\s*/, "");
+        const message = `Chưa thể nộp batch vì kết nối Google Drive cần được PM kiểm tra. ${detail} Các mẫu đã xử lý vẫn được lưu, không cần làm lại; nộp lại batch sau khi PM khôi phục kết nối.`;
+        await logOperationalEvent({ requestId, severity: "WARNING", area: "PROCESSING", action: "SUBMIT_BATCH", status: "DRIVE_AUTH_REQUIRED", message, profile: auth.profile, batchId: run.run_code ?? run.id, durationMs: elapsedMs(startedAt) });
+        return responseWithRequestId({ success: false, code: "PROCESSING_DRIVE_AUTH_REQUIRED", requiresAuth: true, message }, requestId, { status: 409 });
+      }
       const message = `Chưa xuất được Drive theo guide: ${errorMessage(driveError, "lỗi không xác định")}`;
       await logOperationalEvent({ requestId, severity: "ERROR", area: "PROCESSING", action: "SUBMIT_BATCH", status: "DRIVE_FAILED", message, profile: auth.profile, batchId: run.run_code ?? run.id, durationMs: elapsedMs(startedAt) });
       return responseWithRequestId({ success: false, code: "PROCESSING_DRIVE_EXPORT_FAILED", message }, requestId, { status: 500 });

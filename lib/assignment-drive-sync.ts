@@ -1,5 +1,6 @@
 import { ensureAssignmentDriveManifest } from "@/lib/google-drive";
 import { withDriveManifestLock } from "@/lib/drive-manifest-lock";
+import { driveFailureKind } from "@/lib/drive-retry-policy";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 type AssignmentStage = "COLLECTION" | "PROCESSING" | "ANNOTATION";
@@ -44,10 +45,6 @@ function assignmentDriveSyncStatus(fileManifest: unknown) {
 function assignmentDriveSyncMetadata(fileManifest: unknown) {
   const manifest = manifestObject(fileManifest);
   return manifestObject(manifest.driveSync);
-}
-
-function isDriveAuthenticationError(message: string) {
-  return /expired or revoked|invalid_grant|oauth.*(?:invalid|revoked|expired)/i.test(message);
 }
 
 function withDriveSyncState(fileManifest: unknown, driveSync: DriveSyncState, drive?: unknown) {
@@ -95,7 +92,7 @@ async function syncOneAssignment(assignment: AssignmentDriveRow) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Không đồng bộ được thư mục Drive.";
-    const requiresAuth = isDriveAuthenticationError(message);
+    const requiresAuth = driveFailureKind(error) === "AUTH";
     const attemptedAt = new Date().toISOString();
     await updateManifest(assignment.id, withDriveSyncState(assignment.file_manifest, {
       status: "FAILED",
