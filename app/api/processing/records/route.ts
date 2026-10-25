@@ -1,6 +1,7 @@
 ﻿import { z } from "zod";
 import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { processingRunAccessResponse } from "@/lib/processing-run-access";
 import { isGoogleDriveConfigured, uploadProcessedSampleToDrive } from "@/lib/google-drive";
 
 const postSchema = z.object({
@@ -19,7 +20,7 @@ const postSchema = z.object({
   processingNote: z.string().optional().nullable()
 });
 
-type ProcessingRunRef = { id: string; run_code: string | null; collection_batch_id: string | null; raw_snapshot_id: string | null };
+type ProcessingRunRef = { id: string; run_code: string | null; collection_batch_id: string | null; raw_snapshot_id: string | null; assigned_processor_code: string | null; status: string | null };
 
 function sampleIdFromRawId(rawId: string) {
   let hash = 2166136261;
@@ -61,7 +62,7 @@ async function upsertProcessedSample(payload: Record<string, unknown>) {
 
 async function resolveRun(batchId: string): Promise<ProcessingRunRef | null> {
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(batchId);
-  const query = supabaseAdmin!.from("processing_runs").select("id, run_code, collection_batch_id, raw_snapshot_id");
+  const query = supabaseAdmin!.from("processing_runs").select("id, run_code, collection_batch_id, raw_snapshot_id, assigned_processor_code, status");
   const { data, error } = isUuid ? await query.eq("id", batchId).maybeSingle() : await query.eq("run_code", batchId).maybeSingle();
   if (error) throw new Error(error.message);
   return data;
@@ -77,9 +78,7 @@ async function rawIdsForRun(run: ProcessingRunRef) {
   return (data ?? []).map((row) => row.raw_id as string);
 }
 
-async function loadRecords(batchId: string) {
-  const run = await resolveRun(batchId);
-  if (!run) throw new Error("Kh\u00f4ng t\u00ecm th\u1ea5y processing run.");
+async function loadRecords(run: ProcessingRunRef) {
   const rawIds = await rawIdsForRun(run);
   if (!rawIds.length) return { run, records: [] };
 
@@ -114,7 +113,11 @@ export async function GET(request: Request) {
   if (!batchId) return Response.json({ success: false, message: "Thiếu batchId." }, { status: 400 });
 
   try {
-    const { run, records } = await loadRecords(batchId);
+    const run = await resolveRun(batchId);
+    if (!run) return Response.json({ success: false, message: "Processing run not found." }, { status: 404 });
+    const denied = processingRunAccessResponse(auth.profile, run);
+    if (denied) return denied;
+    const { records } = await loadRecords(run);
     return Response.json({ success: true, run, records });
   } catch (error) {
     return Response.json({ success: false, message: error instanceof Error ? error.message : "Kh\u00f4ng t\u1ea3i \u0111\u01b0\u1ee3c d\u1eef li\u1ec7u x\u1eed l\u00fd." }, { status: 500 });
@@ -129,6 +132,8 @@ export async function POST(request: Request) {
 
   const run = await resolveRun(parsed.data.batchId);
   if (!run) return Response.json({ success: false, message: "Kh\u00f4ng t\u00ecm th\u1ea5y processing run." }, { status: 404 });
+  const denied = processingRunAccessResponse(auth.profile, run, true);
+  if (denied) return denied;
 
   const { data: runItem, error: itemError } = await supabaseAdmin!
     .from("processing_run_raw_items")

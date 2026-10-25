@@ -5,7 +5,7 @@ import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isGoogleDriveConfigured, uploadProcessingInputSnapshotToDrive } from "@/lib/google-drive";
 
-const schema = z.object({ batchId: z.string().min(1), assignee: z.string().regex(/^P0[1-4]$/).optional() });
+const schema = z.object({ batchId: z.string().min(1), assignee: z.string().regex(/^P0[1-9]$/).optional() });
 
 function dateKey(date = new Date()) {
   return date.toISOString().slice(0, 10).replaceAll("-", "");
@@ -75,6 +75,10 @@ export async function POST(request: Request) {
 
   if (readError) return Response.json({ success: false, message: readError.message }, { status: 500 });
   if (!run) return Response.json({ success: false, message: "Không tìm thấy processing run." }, { status: 404 });
+
+  if (!["READY", "PROCESSING", "RUNNING"].includes(run.status)) {
+    return Response.json({ success: false, message: "Batch đã nộp hoặc không còn ở trạng thái xử lý." }, { status: 409 });
+  }
 
   if (run.assigned_processor_code && run.assigned_processor_code !== processor.code) {
     return Response.json({ success: false, message: `Batch này đang được ${run.assigned_processor_code} xử lý.` }, { status: 409 });

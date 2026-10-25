@@ -93,7 +93,7 @@ async function getActiveProcessors() {
   return processorUsers
     .map((user) => ({ ...user, profile: profileById.get(user.id), roster: processingMembers.find((member) => member.code === user.code) }))
     .filter((user) => user.profile?.role === "PROCESSING_MEMBER" && user.profile?.is_active && user.roster)
-    .map((user) => ({ ...user.roster!, name: user.profile?.full_name || user.roster!.name, email: user.email ?? user.roster!.email }))
+    .map((user) => ({ ...user.roster!, name: user.profile?.full_name || user.roster!.name, email: user.email ?? user.roster!.email, availability: "Đang hoạt động" as const }))
     .sort((a, b) => a.code.localeCompare(b.code));
 }
 
@@ -159,7 +159,7 @@ export async function GET(request: Request) {
     else if (sample.overall_status === "REJECTED") counts.rejected += 1;
     countMap.set(sample.processing_run_id, counts);
   }
-  const processorStats = processingMembers.filter((member) => member.availability === "Đang hoạt động").map((member) => {
+  const processorStats = activeProcessors.map((member) => {
     const memberRuns = allRuns.filter((run) => (run.assigned_processor_code ?? "").toUpperCase() === member.code);
     const heldRuns = memberRuns.filter((run) => run.status === "PROCESSING" || run.status === "RUNNING");
     const valid = memberRuns.reduce((sum, run) => sum + (countMap.get(run.id)?.valid ?? 0), 0);
@@ -184,7 +184,7 @@ export async function GET(request: Request) {
     success: true,
     totalActiveRuns: allRuns.length,
     visibleRunCount: visibleRuns.length,
-    processors: processingMembers.filter((member) => member.availability === "Đang hoạt động"),
+    processors: activeProcessors,
     processorStats,
     assignments: visibleRuns.map((run) => {
       const batch = run.collection_batch_id ? batchMap.get(run.collection_batch_id) : null;

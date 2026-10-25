@@ -4,6 +4,7 @@ import { checkGoogleDriveConnection, isGoogleDriveConfigured, uploadProcessingBa
 import { driveFailureKind } from "@/lib/drive-retry-policy";
 import { elapsedMs, errorMessage, logOperationalEvent, requestIdFrom, responseWithRequestId } from "@/lib/operations";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { processingRunAccessResponse } from "@/lib/processing-run-access";
 
 const schema = z.object({ batchId: z.string().min(1) });
 
@@ -13,11 +14,13 @@ type ProcessingRunRef = {
   input_count: number | null;
   collection_batch_id: string | null;
   processing_version: string | null;
+  assigned_processor_code: string | null;
+  status: string | null;
 };
 
 async function resolveRun(batchId: string): Promise<ProcessingRunRef | null> {
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(batchId);
-  const query = supabaseAdmin!.from("processing_runs").select("id, run_code, input_count, collection_batch_id, processing_version");
+  const query = supabaseAdmin!.from("processing_runs").select("id, run_code, input_count, collection_batch_id, processing_version, assigned_processor_code, status");
   const { data, error } = isUuid ? await query.eq("id", batchId).maybeSingle() : await query.eq("run_code", batchId).maybeSingle();
   if (error) throw new Error(error.message);
   return data;
@@ -106,6 +109,8 @@ export async function POST(request: Request) {
   try {
     const run = await resolveRun(parsed.data.batchId);
     if (!run) return Response.json({ success: false, message: "Không tìm thấy processing run." }, { status: 404 });
+    const denied = processingRunAccessResponse(auth.profile, run, true);
+    if (denied) return denied;
 
     const [itemsResult, processedResult, validResult] = await Promise.all([
       supabaseAdmin!.from("processing_run_raw_items").select("raw_id", { count: "exact" }).eq("processing_run_id", run.id).order("ordinal"),

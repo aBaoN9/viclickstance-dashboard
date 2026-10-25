@@ -1,5 +1,6 @@
 ﻿import { requireApiProfile } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { processingRunAccessResponse } from "@/lib/processing-run-access";
 
 const processedHeader = [
   "sample_id",
@@ -67,7 +68,7 @@ function toCsv(rows: unknown[][]) {
 
 async function resolveRun(batchId: string) {
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(batchId);
-  const query = supabaseAdmin!.from("processing_runs").select("id, run_code, collection_batch_id");
+  const query = supabaseAdmin!.from("processing_runs").select("id, run_code, collection_batch_id, assigned_processor_code, status");
   const { data, error } = isUuid ? await query.eq("id", batchId).maybeSingle() : await query.eq("run_code", batchId).maybeSingle();
   if (error) throw new Error(error.message);
   return data;
@@ -114,6 +115,8 @@ export async function GET(request: Request) {
   try {
     const run = await resolveRun(batchId);
     if (!run) return Response.json({ success: false, message: "Không tìm thấy processing run." }, { status: 404 });
+    const denied = processingRunAccessResponse(auth.profile, run);
+    if (denied) return denied;
     const rawIds = await rawIdsForRun(run.id);
     if (!rawIds.length) return Response.json({ success: false, message: "Processing run chưa có raw sample." }, { status: 400 });
     const filenameBase = run.run_code ?? run.id;
