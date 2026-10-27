@@ -1,4 +1,4 @@
-﻿# Seed tài khoản Supabase cho ViClickStance
+# Seed tài khoản Supabase cho ViClickStance
 
 File này dùng khi cần tạo nhanh 1 tài khoản quản lý và toàn bộ tài khoản nhân sự dự án.
 
@@ -8,6 +8,12 @@ File này dùng khi cần tạo nhanh 1 tài khoản quản lý và toàn bộ t
 - Thu thập: `C01`–`C04` (`c01@vcs.vn`–`c04@vcs.vn`)
 - Xử lý: `P01`–`P04` (`p01@vcs.vn`–`p04@vcs.vn`)
 - Gán nhãn: `A01`–`A07` (`a01@vcs.vn`–`a07@vcs.vn`)
+
+`A08`–`A12` là tài khoản hỗ trợ Role 3. Tạo riêng bằng
+`node scripts/add-annotation-support-accounts.mjs --env <duong-dan-env-local> --apply`;
+script chỉ tạo tài khoản chưa tồn tại và lưu mật khẩu riêng trong
+`supabase/annotation-support-accounts.local.json` (đã gitignore).
+Không chạy lại seed tổng vì nó cập nhật mật khẩu tài khoản hiện hữu.
 
 ## Cách chạy
 

@@ -131,7 +131,7 @@ function normalizeAnnotationRow(row: any) {
 
 async function resolveActingAnnotator(actingMemberCode: string | null | undefined) {
   const code = actingMemberCode?.trim().toUpperCase();
-  if (!code) throw new Error("Chọn tài khoản A01-A07 trước khi lấy mẫu random.");
+  if (!code) throw new Error("Chọn tài khoản A01-A12 trước khi lấy mẫu random.");
   const member = annotationMembers.find((item) => item.code === code);
   if (!member) throw new Error("Mã nhân sự gán nhãn không hợp lệ.");
 

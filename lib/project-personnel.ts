@@ -40,6 +40,11 @@ const fallbackMembers = [
   { code: "A05", email: "a05@vcs.vn", name: "Annotator 05", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
   { code: "A06", email: "a06@vcs.vn", name: "Annotator 06", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
   { code: "A07", email: "a07@vcs.vn", name: "Annotator 07", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
+  { code: "A08", email: "a08@vcs.vn", name: "Annotator 08", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
+  { code: "A09", email: "a09@vcs.vn", name: "Annotator 09", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
+  { code: "A10", email: "a10@vcs.vn", name: "Annotator 10", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
+  { code: "A11", email: "a11@vcs.vn", name: "Annotator 11", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
+  { code: "A12", email: "a12@vcs.vn", name: "Annotator 12", team: "Annotation", roleLabel: "Gán nhãn", appRole: "ANNOTATION_MEMBER", defaultSection: "annotation", responsibility: "Gán nhãn theo batch được giao" },
   { code: "Q01", email: "q01@vcs.vn", name: "QC 01", team: "QualityControl", roleLabel: "Kiểm soát chất lượng", appRole: "QC_MEMBER", defaultSection: "quality-control", responsibility: "QC Role 2 và Role 3; không quản trị hoặc giao việc" },
   { code: "Q02", email: "q02@vcs.vn", name: "QC 02", team: "QualityControl", roleLabel: "Kiểm soát chất lượng", appRole: "QC_MEMBER", defaultSection: "quality-control", responsibility: "QC Role 2 và Role 3; không quản trị hoặc giao việc" }
 ] as const;
