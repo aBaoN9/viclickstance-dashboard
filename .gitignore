@@ -18,6 +18,10 @@ _reset_backups/
 .tmp_doc_extract/
 reports/
 _migration_audit/
+_codex_tmp/
+codex.patch
+docs/internal/
+docs/*-member-handbook-*.md
 
 *.png
 *.jpg

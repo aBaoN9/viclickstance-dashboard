@@ -1,5 +1,5 @@
 -- Fix PostgREST grants for the ViClickStance app APIs.
--- Run this in Supabase SQL Editor for project xzktrppphrvrdaidshtf.
+-- Run this in the SQL Editor for your own Supabase project.
 
 begin;
 
@@ -17,9 +17,9 @@ grant select on public.project_categories to anon, authenticated;
 grant select on public.profiles to authenticated;
 
 insert into public.profiles (id, full_name, role, team_name, is_active)
-select id, 'Nguyễn Gia Bảo', 'PROJECT_MANAGER'::app_role, 'Management', true
+select id, 'Project Manager', 'PROJECT_MANAGER'::app_role, 'Management', true
 from auth.users
-where email = 'giabaokhdl@gmail.com'
+where email = nullif(current_setting('app.bootstrap_pm_email', true), '')
 on conflict (id) do update set
   full_name = excluded.full_name,
   role = excluded.role,

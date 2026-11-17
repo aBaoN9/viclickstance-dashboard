@@ -1,56 +1,122 @@
-# ViClickStance Dashboard
+<p align="center">
+  <img src="docs/assets/product-preview.svg" alt="ViClickStance product overview: collection, processing, annotation, quality control and dataset export. Illustrative interface with synthetic data." width="100%" />
+</p>
 
-Web app quản lý quy trình xây dựng dataset ViClickStance, dựng bằng Next.js App Router, TypeScript, Tailwind CSS và Supabase.
+<h1 align="center">ViClickStance</h1>
+<p align="center"><strong>From Vietnamese news articles to a quality-controlled research dataset.</strong></p>
+<p align="center">A role-based workspace for multimodal data collection, processing, annotation, and quality control.</p>
 
-Ứng dụng hỗ trợ các giai đoạn chính:
+<p align="center">
+  <a href="#the-product">Overview</a> &middot;
+  <a href="#core-capabilities">Features</a> &middot;
+  <a href="#the-workflow">Workflow</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="docs/product.md">Product walkthrough</a>
+</p>
 
-- PM giao batch, theo dõi nhân sự và tiến độ.
-- Role 1 thu thập raw article, ảnh, crawl log và handoff batch con.
-- Role 2 xử lý snapshot/raw, kiểm tra chất lượng và tạo processed sample.
-- Role 3 gán nhãn theo assignment.
-- QC/final theo dõi conflict, quyết định cuối và xuất dataset.
-- Kho dữ liệu hiển thị cấu trúc Drive/Supabase/file/field ở chế độ chỉ xem.
+---
 
-## Chạy local
+## The Product
 
-```bash
-npm install
-npm run dev
+Building a research dataset involves more than collecting articles. Teams need to coordinate assignments, preserve source material, apply consistent labels, resolve disagreements, and decide which records are ready to publish.
+
+**ViClickStance brings that workflow into one application.** It supports the construction of a Vietnamese multimodal dataset for studying clickbait headlines and fine-grained linguistic strategies, keeping headlines, article context, images, annotation evidence, and review decisions connected.
+
+**Vietnamese:** Nền tảng quản lý quy trình xây dựng bộ dữ liệu đa phương thức tiếng Việt, từ thu thập bài báo đến xử lý, gán nhãn, kiểm soát chất lượng và xuất dữ liệu.
+
+> The visual above is a product illustration, not a production screenshot. Its records, identifiers, and counts are synthetic. This overview does not publish research data, personal profiles, or login credentials.
+
+## Core Capabilities
+
+| Capability | What it enables |
+| --- | --- |
+| **Project overview** | Follow progress across collection, processing, annotation, and review instead of treating assigned targets as completed work. |
+| **Role-based workspaces** | Give managers, team leads, collectors, processors, annotators, and QC reviewers access to their relevant workspaces. |
+| **Collection and handoff** | Collect article text, source metadata, images, and crawl records; hand batches over to processing. |
+| **Data processing** | Validate structured records, review duplicates and image quality, and prepare eligible samples for annotation. |
+| **Evidence-based annotation** | Work through assigned samples, save drafts, submit labels, and record supporting text spans. |
+| **Quality control and adjudication** | Review annotation agreement, identify conflicts, and record final decisions before dataset inclusion. |
+| **Dataset versioning and export** | Materialize eligible records into a versioned dataset and export the resulting CSV with associated artifacts. |
+| **Traceable storage** | Connect application records in Supabase with source files and research artifacts in Google Drive. |
+
+## The Workflow
+
+```text
+Assign batches
+      |
+      v
+Collect articles + images
+      |
+      v
+Process + validate
+      |
+      v
+Annotate + record evidence
+      |
+      v
+Review quality ----> Adjudicate disagreements
+      |                         |
+      +-------------------------+
+      |
+      v
+Version + export eligible records
 ```
 
-Mở `http://localhost:18912/`.
+Each stage has a specific responsibility. Raw material remains separate from processed records, annotation submissions remain reviewable, and final dataset inclusion depends on quality checks rather than a progress counter.
 
-## Biến môi trường
+Read the [product walkthrough](docs/product.md) for a closer look at the workspaces and handoffs.
 
-Copy `.env.example` thành `.env.local`, sau đó điền Supabase, Google Drive OAuth và DeepSeek nếu cần.
+## Architecture
 
-Không commit `.env.local`, service role key, Google refresh token hoặc API key lên Git.
-
-### Quyền ghi Google Drive
-
-- Thư mục trong My Drive phải dùng OAuth của tài khoản Google có quyền ghi. Service account chỉ dùng với thư mục thuộc Shared Drive; quyền đọc hoặc `canAddChildren` trên My Drive không cấp dung lượng cho service account.
-- Khi có cấu hình OAuth, ứng dụng luôn dùng OAuth. Token hết hạn, bị thu hồi hoặc cấu hình OAuth thiếu sẽ chặn đồng bộ và yêu cầu PM kiểm tra, không âm thầm chuyển sang service account.
-- OAuth app External ở trạng thái Testing có refresh token hết hạn sau 7 ngày khi dùng scope Drive. Kiểm tra trạng thái trong Google Cloud Console → Google Auth Platform → Audience; cân nhắc publishing phù hợp trước khi cấp lại quyền. Không có cam kết token tồn tại vĩnh viễn: người dùng vẫn có thể thu hồi quyền.
-- Sau khi khôi phục OAuth, cập nhật môi trường local/production một cách bảo mật và deploy lại; kiểm tra kết nối trước khi phục hồi các job bị ảnh hưởng. Không đưa token vào log, script hay Git.
-- Nộp Role 2 kiểm tra quyền ghi thư mục gốc trước khi xuất. Nếu Drive bị chặn, dữ liệu đã xử lý vẫn giữ nguyên; chỉ chuyển sang READY_FOR_ANNOTATION sau khi xuất thành công.
-
-## Kiểm tra trước khi deploy
-
-```bash
-npm run typecheck
-npm run build
+```text
+Role-based workspace
+Next.js App Router + React + TypeScript
+                  |
+                  v
+Server-side API routes
+Session checks / role checks / validation / workflow rules
+          |                         |
+          v                         v
+Supabase                      Google Drive
+Authentication                Source HTML and images
+PostgreSQL records            Batch files and exports
+Runtime storage               Research artifacts
 ```
 
-## Vận hành hàng retry Drive
+The application uses server-side routes for data operations and external integrations. Supabase holds structured workflow state, while Google Drive stores source material and exported artifacts. An optional DeepSeek integration assists collection-time extraction; it is not a substitute for human annotation or QC.
 
-- Cron `/api/system/cron/retry-drive` chạy mỗi 10 phút. Role 3 chỉ ghi submission và xếp job; không chạy worker chung trong request nộp bài có giới hạn 60 giây.
-- Worker kiểm tra kết nối Drive trước khi nhận job. Lỗi OAuth hoặc khóa manifest không tiêu lượt retry của nội dung raw.
-- Lỗi service account không có storage quota cũng được phân loại là lỗi xác thực/cấu hình, không tiêu lượt retry. Worker không nhận job khi preflight bị chặn; phân công batch dùng cùng chính sách yêu cầu PM kết nối lại.
-- Worker nhận từng job, dừng nhận việc khi còn dưới 120 giây trong ngân sách request; phần chưa nhận nằm nguyên trong hàng chờ. Manifest phân công được chạy sau worker, dùng cùng ngân sách thời gian.
-- Job RUNNING quá 15 phút và job FAILED hết lượt vì OAuth/khóa manifest được phục hồi tối đa 3 chu kỳ. Raw đã SUCCESS chỉ cần đối soát job COMPLETED, không tải lại. Sau 3 chu kỳ vẫn kẹt, job chuyển FAILED để PM kiểm tra.
-- PM có thể gọi `POST /api/system/retry-jobs` với `{ "recoverOnly": true, "limit": 20, "jobIds": ["UUID cần phục hồi"] }` để phục hồi đúng phạm vi. API yêu cầu phiên PM; không ghi token vào file hay log.
-- Audit phân biệt “thiếu thật” với “chưa xác minh được”. Cả hai đều chặn bàn giao cho đến khi xử lý, nhưng lỗi kết nối không chứng minh file đã mất.
+### Technology
 
-## Deploy production
+| Layer | Stack |
+| --- | --- |
+| Application | Next.js App Router, React, TypeScript |
+| Interface | Tailwind CSS, Lucide icons, Recharts |
+| Forms and validation | React Hook Form, Zod |
+| Backend and authentication | Supabase Auth, PostgreSQL, Supabase Storage |
+| File integration | Google Drive, Google Sheets |
+| Optional extraction | DeepSeek API |
+| Deployment configuration | Vercel |
 
-Production hiện dùng Vercel. Khi repo GitHub được liên kết với Vercel, mỗi lần push nhánh production/main có thể tự build và deploy theo cấu hình Vercel.
+## Engineering Highlights
+
+- **Workflow-aware access:** separate role-specific workspaces and server-side authorization checks.
+- **Reviewable decisions:** keep annotation evidence, conflict resolution, and final eligibility connected to the sample lifecycle.
+- **Separation of concerns:** distinguish immutable source material, processed samples, annotation state, and final dataset versions.
+- **External synchronization:** track Drive jobs and retries separately from annotation submission.
+- **Versioned output:** export reviewed records without presenting project targets as measured results.
+
+## Explore Further
+
+- [Product walkthrough](docs/product.md) — user journeys, workspace responsibilities, and dataset boundaries.
+- [Data architecture](docs/data-foundation.md) — storage layers and structured entities.
+- [Local development](docs/development.md) — setup and validation using your own infrastructure.
+
+<details>
+<summary>Technical documentation</summary>
+
+This repository includes the application source and database migrations. Running it requires your own configured services; opening the README does not provide access to an operational workspace or the research dataset.
+
+- [Development setup](docs/development.md)
+- [Integration operations](docs/operations.md)
+
+</details>
