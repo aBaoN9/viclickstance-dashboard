@@ -33,3 +33,5 @@ supabase/annotation-support-accounts.local.json
 supabase/.temp/
 .vercel
 .env*
+
+!docs/assets/screenshots/*.png

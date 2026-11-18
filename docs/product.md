@@ -4,7 +4,7 @@
 
 ViClickStance coordinates the construction of a Vietnamese multimodal dataset for studying clickbait headlines and fine-grained linguistic strategies. The product connects article collection, processing, annotation, review, and dataset export in a role-based workspace.
 
-This page describes the application, not an open release of the research dataset. The README illustration uses synthetic data and is not evidence of production volume or completed research results.
+This page describes the application, not an open release of the research dataset. The README uses saved screenshots of the running website captured during workflow testing. Account details and selected internal identifiers are redacted. Visible counts and sample values describe those captures, not current production status or completed research results.
 
 ## A Sample's Journey
 
@@ -61,6 +61,6 @@ The final export workflow selects eligible records, materializes a dataset versi
 - Optional AI-assisted extraction does not replace human labeling, review, or adjudication.
 - Research targets and planning documents are not verified dataset counts or benchmark results.
 - Production workspaces require authentication. No public login or production credentials are supplied here.
-- Article content, images, personal profiles, and production exports are not included in the product illustration.
+- Screenshots show limited workflow examples, not a downloadable dataset. Account details and selected internal identifiers are redacted; no login credentials or production exports are supplied.
 
 [Back to the product overview](../README.md)

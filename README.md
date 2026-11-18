@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/product-preview.svg" alt="ViClickStance product overview: collection, processing, annotation, quality control and dataset export. Illustrative interface with synthetic data." width="100%" />
+  <img src="docs/assets/screenshots/processing-schema.png" alt="Screenshot of the ViClickStance website: processing workspace with schema checks and raw record fields. Account details and internal identifiers are redacted." width="100%" />
 </p>
 
 <h1 align="center">ViClickStance</h1>
@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="#the-product">Overview</a> &middot;
+  <a href="#website-screenshots">Screenshots</a> &middot;
   <a href="#core-capabilities">Features</a> &middot;
   <a href="#the-workflow">Workflow</a> &middot;
   <a href="#architecture">Architecture</a> &middot;
@@ -24,7 +25,27 @@ Building a research dataset involves more than collecting articles. Teams need t
 
 **Vietnamese:** Nền tảng quản lý quy trình xây dựng bộ dữ liệu đa phương thức tiếng Việt, từ thu thập bài báo đến xử lý, gán nhãn, kiểm soát chất lượng và xuất dữ liệu.
 
-> The visual above is a product illustration, not a production screenshot. Its records, identifiers, and counts are synthetic. This overview does not publish research data, personal profiles, or login credentials.
+> These are saved screenshots of the running website, captured during workflow testing, not mockups or generated illustrations. Account details and selected internal identifiers are redacted. The interface and counts reflect those captures, not current production status or verified research results.
+
+## Website Screenshots
+
+### Processing and schema validation
+
+The screenshot at the top shows the processing workspace: step-by-step navigation, required-field checks, and read-only source fields alongside the processing workflow.
+
+### Batch management
+
+![ViClickStance website screenshot showing processing batches, sub-batch counts, workload filters, and progress. Account and assignment details are redacted.](docs/assets/screenshots/processing-batches.png)
+
+Processors can inspect batch workload and filter work by state before opening a sample.
+
+### Annotation with evidence
+
+![ViClickStance website screenshot showing the annotation workspace, clickbait and confidence selectors, linguistic strategy labels, evidence fields, and draft and submission controls. Account details and the sample identifier are redacted.](docs/assets/screenshots/annotation-workspace.png)
+
+The annotation workspace combines the headline, label and confidence controls, linguistic strategies, and evidence fields in one view. This capture shows a workflow-test sample, not a released dataset record.
+
+See [screenshot provenance and privacy notes](docs/assets/screenshots/README.md) for capture and redaction details.
 
 ## Core Capabilities
 
