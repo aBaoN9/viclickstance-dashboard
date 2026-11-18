@@ -1,0 +1,78 @@
+{
+  "collection": "Simple Icons",
+  "commit": "17cd4ee07612198a1d8777a060d4100423762a8b",
+  "logos": [
+    {
+      "slug": "nextdotjs",
+      "title": "Next.js",
+      "color": "#000000",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/nextdotjs.svg",
+      "brandSource": "https://vercel.com/design/brands#next-js",
+      "license": null
+    },
+    {
+      "slug": "react",
+      "title": "React",
+      "color": "#61DAFB",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/react.svg",
+      "brandSource": "https://github.com/facebook/create-react-app/blob/282c03f9525fdf8061ffa1ec50dce89296d916bd/test/fixtures/relative-paths/src/logo.svg",
+      "license": null
+    },
+    {
+      "slug": "typescript",
+      "title": "TypeScript",
+      "color": "#3178C6",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/typescript.svg",
+      "brandSource": "https://www.typescriptlang.org/branding",
+      "license": null
+    },
+    {
+      "slug": "tailwindcss",
+      "title": "Tailwind CSS",
+      "color": "#06B6D4",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/tailwindcss.svg",
+      "brandSource": "https://tailwindcss.com/brand",
+      "license": null
+    },
+    {
+      "slug": "supabase",
+      "title": "Supabase",
+      "color": "#3FCF8E",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/supabase.svg",
+      "brandSource": "https://github.com/supabase/supabase/blob/4031a7549f5d46da7bc79c01d56be4177dc7c114/packages/common/assets/images/supabase-logo-wordmark--light.svg",
+      "license": null
+    },
+    {
+      "slug": "googledrive",
+      "title": "Google Drive",
+      "color": "#4285F4",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/googledrive.svg",
+      "brandSource": "https://developers.google.com/drive/web/branding",
+      "license": null
+    },
+    {
+      "slug": "googlesheets",
+      "title": "Google Sheets",
+      "color": "#34A853",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/googlesheets.svg",
+      "brandSource": "https://sheets.google.com",
+      "license": null
+    },
+    {
+      "slug": "deepseek",
+      "title": "DeepSeek",
+      "color": "#5786FE",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/deepseek.svg",
+      "brandSource": "https://www.deepseek.com",
+      "license": null
+    },
+    {
+      "slug": "vercel",
+      "title": "Vercel",
+      "color": "#000000",
+      "upstream": "https://raw.githubusercontent.com/simple-icons/simple-icons/17cd4ee07612198a1d8777a060d4100423762a8b/icons/vercel.svg",
+      "brandSource": "https://vercel.com/geist/brands",
+      "license": null
+    }
+  ]
+}

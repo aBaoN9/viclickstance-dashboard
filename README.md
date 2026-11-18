@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/screenshots/processing-schema.png" alt="Screenshot of the ViClickStance website: processing workspace with schema checks and raw record fields. Account details and internal identifiers are redacted." width="100%" />
+  <img src="docs/assets/screenshots/dashboard.png" alt="Screenshot of the ViClickStance website dashboard showing overview cards, workflow progress, source and category distributions, and image quality. The account name is redacted and displayed metrics are demo values from an earlier interface test." width="100%" />
 </p>
 
 <h1 align="center">ViClickStance</h1>
@@ -25,13 +25,19 @@ Building a research dataset involves more than collecting articles. Teams need t
 
 **Vietnamese:** Nền tảng quản lý quy trình xây dựng bộ dữ liệu đa phương thức tiếng Việt, từ thu thập bài báo đến xử lý, gán nhãn, kiểm soát chất lượng và xuất dữ liệu.
 
-> These are saved screenshots of the running website, captured during workflow testing, not mockups or generated illustrations. Account details and selected internal identifiers are redacted. The interface and counts reflect those captures, not current production status or verified research results.
+> These are saved screenshots of the running website, not generated UI illustrations. The dashboard contains demo metrics from an earlier interface-test session; the other views were captured during workflow testing. Account details and selected internal identifiers are redacted. Visible values are not current production metrics or verified research results.
 
 ## Website Screenshots
 
+### Dashboard
+
+The screenshot at the top shows the dashboard: overview cards, progress across workflow stages, label distributions, source and category breakdowns, and image-quality indicators.
+
 ### Processing and schema validation
 
-The screenshot at the top shows the processing workspace: step-by-step navigation, required-field checks, and read-only source fields alongside the processing workflow.
+![ViClickStance website screenshot showing processing steps, schema checks, and read-only source fields. Account details and internal identifiers are redacted.](docs/assets/screenshots/processing-schema.png)
+
+The processing workspace combines step-by-step navigation, required-field checks, and read-only source fields.
 
 ### Batch management
 
@@ -62,30 +68,17 @@ See [screenshot provenance and privacy notes](docs/assets/screenshots/README.md)
 
 ## The Workflow
 
-```text
-Assign batches
-      |
-      v
-Collect articles + images
-      |
-      v
-Process + validate
-      |
-      v
-Annotate + record evidence
-      |
-      v
-Review quality ----> Adjudicate disagreements
-      |                         |
-      +-------------------------+
-      |
-      v
-Version + export eligible records
-```
+![ViClickStance workflow: assign batches, collect source material, process and validate, annotate with evidence, review and adjudicate, then version and export. Integrated tool logos include Next.js, React, Supabase, Google Drive, DeepSeek, Google Sheets, TypeScript, Tailwind CSS, and Vercel.](docs/assets/diagrams/dataset-workflow.svg)
+
+Follow the numbered arrows: **Assign → Collect → Process → Annotate → Review and adjudicate → Export**.
+
+Supabase tracks structured records and workflow state; Google Drive stores source files and artifacts. DeepSeek extraction is optional, and Google Sheets is used for report workbooks. Next.js, React, TypeScript, and Tailwind CSS form the application, with Vercel deployment configuration.
 
 Each stage has a specific responsibility. Raw material remains separate from processed records, annotation submissions remain reviewable, and final dataset inclusion depends on quality checks rather than a progress counter.
 
 Read the [product walkthrough](docs/product.md) for a closer look at the workspaces and handoffs.
+
+[Diagram notes and logo credits](docs/assets/diagrams/README.md)
 
 ## Architecture
 
